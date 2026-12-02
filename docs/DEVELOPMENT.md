@@ -31,6 +31,32 @@ The script also writes the SDK version into the binary, because SwiftPM writes t
 
 The binary has an ad hoc signature, because Apple silicon runs only signed code. The bundle has no Developer ID signature and is not notarized. To open the app, double-click `build/FMObjectClip.app` in Finder, or run `open build/FMObjectClip.app`. If macOS does not open the app the first time, right-click the app and select **Open**. To install it, copy `build/FMObjectClip.app` to `/Applications`.
 
+## Release builds
+
+`.github/workflows/release.yml` builds the release. Push a tag such as `v1.2` (`git tag v1.2 && git push origin v1.2`). The workflow runs `swift test`, builds the app with version 1.2, signs it with the Developer ID, notarizes it, and attaches `FMObjectClip-1.2.zip` to a draft release. Check the draft and publish it. To try the workflow without a tag, run it from the **Actions** tab: the zip is then a workflow artifact only.
+
+The workflow uses these repository secrets (the same names as in the skiff repository):
+
+| Secret | Value |
+|---|---|
+| `APPLE_CERTIFICATE` | The Developer ID Application certificate and key (.p12), base64 |
+| `APPLE_CERTIFICATE_PASSWORD` | The password of the .p12 |
+| `APPLE_SIGNING_IDENTITY` | `Developer ID Application: SOLUTIONS CAY LLC (4HC359HY6W)` |
+| `APPLE_ID` | The Apple ID for notarization |
+| `APPLE_PASSWORD` | An app-specific password of that Apple ID |
+| `APPLE_TEAM_ID` | `4HC359HY6W` |
+
+Without `APPLE_CERTIFICATE`, the workflow shows a warning and makes a zip of the ad hoc app.
+
+To sign on your Mac, with the Developer ID identity in your keychain:
+
+```bash
+scripts/make-app.sh
+APPLE_SIGNING_IDENTITY="Developer ID Application: SOLUTIONS CAY LLC (4HC359HY6W)" scripts/sign-and-notarize.sh
+```
+
+`scripts/sign-and-notarize.sh` signs the CLI, the app binary and the bundle with the hardened runtime and a timestamp, and writes `build/FMObjectClip-<version>.zip`. To notarize too, also set `APPLE_ID`, `APPLE_PASSWORD` and `APPLE_TEAM_ID`. The app needs no entitlements. `VERSION=1.2 scripts/make-app.sh` sets the version.
+
 ## The icon
 
 The icon is `Resources/AppIcon.icns`. `scripts/make-icon.swift` draws it, and `scripts/make-icon.sh` makes the `.icns` file with `sips` and `iconutil`. To change the icon, change `make-icon.swift` and run `scripts/make-icon.sh`.

@@ -1,10 +1,11 @@
 #!/bin/zsh
 # Builds the release binaries and wraps them in an app bundle with an ad hoc signature: build/FMObjectClip.app
 # The command-line tool goes into the bundle (Contents/MacOS/fm-object-clip-cli) and into build/bin/.
-# Usage: scripts/make-app.sh   (from any folder)
+# Usage: scripts/make-app.sh   (from any folder). VERSION=1.2 scripts/make-app.sh sets the version in Info.plist.
+# To sign with a Developer ID and notarize, run scripts/sign-and-notarize.sh after this script.
 set -euo pipefail
 cd "${0:A:h}/.."
-version=1.1
+version=${VERSION:-1.1}
 [ -f Resources/AppIcon.icns ] || scripts/make-icon.sh
 swift build -c release --product FMObjectClip
 swift build -c release --product fm-object-clip-cli
