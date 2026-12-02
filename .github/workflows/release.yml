@@ -1,0 +1,105 @@
+name: Release
+
+# A tag like v1.2 builds FMObjectClip.app, signs it with the Developer ID,
+# notarizes it, and attaches FMObjectClip-1.2.zip to a draft release.
+# Run it by hand to get the zip as a workflow artifact only.
+#
+# Secrets (the same names as in the skiff repository):
+#   APPLE_CERTIFICATE           the Developer ID Application .p12, base64
+#   APPLE_CERTIFICATE_PASSWORD  the password of the .p12
+#   APPLE_SIGNING_IDENTITY      for example "Developer ID Application: NAME (TEAMID)"
+#   APPLE_ID, APPLE_PASSWORD (app-specific), APPLE_TEAM_ID  for notarization
+# Without APPLE_CERTIFICATE, the app keeps its ad hoc signature and is not notarized.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    runs-on: macos-15
+    env:
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # The app uses the macOS 26 SDK (Liquid Glass), so it needs Xcode 26.
+      - name: Xcode 26
+        run: |
+          xcode=$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' | sort -V | tail -n 1)
+          if [ -z "$xcode" ]; then
+            echo "::error::This runner has no Xcode 26."
+            exit 1
+          fi
+          sudo xcode-select -s "$xcode/Contents/Developer"
+          xcodebuild -version
+          swift --version
+
+      - name: Test
+        run: swift test
+
+      # On a tag v1.2 the version is 1.2. By hand, it is the default in scripts/make-app.sh.
+      - name: Build
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            VERSION="${GITHUB_REF_NAME#v}" scripts/make-app.sh
+          else
+            scripts/make-app.sh
+          fi
+
+      # A temporary keychain with the certificate. The last step deletes it.
+      - name: Keychain
+        if: env.APPLE_CERTIFICATE != ''
+        env:
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password=$(openssl rand -base64 32)
+          echo "::add-mask::$password"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -f pkcs12 -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          security find-identity -v -p codesigning "$keychain"
+
+      - name: Sign and notarize
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -z "$APPLE_CERTIFICATE" ]; then
+            echo "::warning::APPLE_CERTIFICATE is not set. The app is not signed or notarized."
+            unset APPLE_SIGNING_IDENTITY
+          elif [ -z "$APPLE_SIGNING_IDENTITY" ]; then
+            echo "::error::APPLE_CERTIFICATE is set, but APPLE_SIGNING_IDENTITY is not."
+            exit 1
+          elif [ -z "$APPLE_ID" ] || [ -z "$APPLE_PASSWORD" ] || [ -z "$APPLE_TEAM_ID" ]; then
+            echo "::warning::APPLE_ID, APPLE_PASSWORD or APPLE_TEAM_ID is not set. The app is signed but not notarized."
+          fi
+          scripts/sign-and-notarize.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fm-object-clip-macos
+          path: build/FMObjectClip-*.zip
+
+      - name: Draft release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft --generate-notes
+          gh release upload "$GITHUB_REF_NAME" --clobber build/FMObjectClip-*.zip
+
+      - name: Delete the keychain
+        if: always() && env.APPLE_CERTIFICATE != ''
+        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
