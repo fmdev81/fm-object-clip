@@ -39,11 +39,11 @@ if [ -n "$identity" ] && [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_PASSWORD:-}" ] 
   xcrun notarytool submit "$zip" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait \
     --output-format json > build/notarize.json || { cat build/notarize.json >&2; exit 1; }
   cat build/notarize.json
-  status=$(/usr/bin/plutil -extract status raw build/notarize.json)
-  if [ "$status" != "Accepted" ]; then
+  notary_status=$(/usr/bin/plutil -extract status raw build/notarize.json)
+  if [ "$notary_status" != "Accepted" ]; then
     id=$(/usr/bin/plutil -extract id raw build/notarize.json)
     xcrun notarytool log "$id" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" >&2 || true
-    echo "error: notarization status is $status." >&2
+    echo "error: notarization status is $notary_status." >&2
     exit 1
   fi
   xcrun stapler staple "$app"
