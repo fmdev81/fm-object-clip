@@ -95,15 +95,50 @@ final class ArchiveTests: XCTestCase {
         let old = try store.add(xml(1), cls: .XMSS, now: Date(timeIntervalSince1970: 1))
         try store.setArchived(ids: [old.id], true)
         XCTAssertEqual(store.uncategorizedCount, 0)
-        for i in 2...5 { try store.add(xml(i), cls: .XMSS, now: Date(timeIntervalSince1970: Double(i))) }
+        var added: [HistoryEntry] = []
+        for i in 2...5 { added.append(try store.add(xml(i), cls: .XMSS, now: Date(timeIntervalSince1970: Double(i)))) }
         XCTAssertNotNil(store.entry(id: old.id))  // the oldest entry stays: it is archived
         XCTAssertEqual(store.uncategorizedCount, 2)
         XCTAssertEqual(store.entries.count, 3)
 
-        // An unarchive applies the limit: the oldest uncategorized entry goes.
+        // An unarchive (also the Undo of Archive) applies the limit, but never deletes the entry that it puts back:
+        // the oldest other uncategorized entry goes.
         try store.setArchived(ids: [old.id], false)
-        XCTAssertNil(store.entry(id: old.id))
+        XCTAssertNotNil(store.entry(id: old.id))
+        XCTAssertNil(store.entry(id: added[2].id))
+        XCTAssertNotNil(store.entry(id: added[3].id))
         XCTAssertEqual(store.uncategorizedCount, 2)
+    }
+
+    func testModelUndoOfArchiveAtTheLimitKeepsTheEntry() throws {
+        let store = try HistoryStore(folder: folder, limit: 2)
+        let old = try store.add(xml(1), cls: .XMSS, now: Date(timeIntervalSince1970: 1))
+        let mid = try store.add(xml(2), cls: .XMSS, now: Date(timeIntervalSince1970: 2))
+        let model = AppModel(store: store, watch: false)
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        model.undoManager = undo
+        undo.beginUndoGrouping()
+        model.setArchived(ids: [old.id], true)
+        undo.endUndoGrouping()
+        // A new capture fills the uncategorized group again, then Undo puts the archived entry back.
+        let newer = try store.add(xml(3), cls: .XMSS, now: Date(timeIntervalSince1970: 3))
+        undo.undo()
+        XCTAssertNotNil(store.entry(id: old.id))
+        XCTAssertFalse(store.isArchived(store.entry(id: old.id)!))
+        XCTAssertNil(store.entry(id: mid.id))  // the oldest other uncategorized entry goes
+        XCTAssertNotNil(store.entry(id: newer.id))
+        XCTAssertEqual(store.uncategorizedCount, 2)
+    }
+
+    func testMoveToNoFolderAtTheLimitKeepsTheMovedEntry() throws {
+        let store = try HistoryStore(folder: folder, limit: 1)
+        let old = try store.add(xml(1), cls: .XMSS, folder: "DR1", now: Date(timeIntervalSince1970: 1))
+        let other = try store.add(xml(2), cls: .XMSS, now: Date(timeIntervalSince1970: 2))
+        try store.move(ids: [old.id], to: nil)
+        XCTAssertNotNil(store.entry(id: old.id))
+        XCTAssertNil(store.entry(id: other.id))
+        XCTAssertEqual(store.uncategorizedCount, 1)
     }
 
     func testCaptureOfAnArchivedObjectPutsItBackInTheMainList() throws {

@@ -1,0 +1,151 @@
+name: Release
+
+# A tag like v1.2 builds FMObjectClip.app, signs it with the Developer ID,
+# notarizes it, and attaches FMObjectClip-1.2.zip to a draft release.
+# Run it by hand to get the zip as a workflow artifact only.
+#
+# Secrets (the same names as in the skiff repository):
+#   APPLE_CERTIFICATE           the Developer ID Application .p12, base64
+#   APPLE_CERTIFICATE_PASSWORD  the password of the .p12
+#   APPLE_SIGNING_IDENTITY      for example "Developer ID Application: NAME (TEAMID)"
+#   APPLE_ID, APPLE_PASSWORD (app-specific), APPLE_TEAM_ID  for notarization
+#   SPARKLE_ED_PRIVATE_KEY      the private EdDSA key of the in-app updater (Sparkle): base64 of the
+#                               32-byte Ed25519 seed. Its public half is in scripts/make-app.sh.
+# Without APPLE_CERTIFICATE, the app keeps its ad hoc signature and is not notarized.
+#
+# The in-app updater: with SPARKLE_ED_PRIVATE_KEY set, the job signs the zip and writes appcast.xml, and a tag
+# attaches it to the release next to the zip. The app reads releases/latest/download/appcast.xml, so a
+# published release is the update. Without the key, there is no appcast.xml and the updater offers nothing new.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "App version (empty: the default of scripts/make-app.sh). A lower version, such as 1.1.0, sees the latest release as an update."
+        required: false
+        default: ""
+      feed:
+        description: "Update feed URL (empty: releases/latest/download/appcast.xml)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    runs-on: macos-15
+    env:
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # The app uses the macOS 26 SDK (Liquid Glass), so it needs Xcode 26.
+      - name: Xcode 26
+        run: |
+          xcode=$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' | sort -V | tail -n 1)
+          if [ -z "$xcode" ]; then
+            echo "::error::This runner has no Xcode 26."
+            exit 1
+          fi
+          sudo xcode-select -s "$xcode/Contents/Developer"
+          xcodebuild -version
+          swift --version
+
+      - name: Test
+        run: swift test
+
+      # On a tag v1.2 the version is 1.2. By hand, it is the version input or the default in scripts/make-app.sh.
+      - name: Build
+        env:
+          VERSION_INPUT: ${{ inputs.version }}
+          FEED_INPUT: ${{ inputs.feed }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            export VERSION="${GITHUB_REF_NAME#v}"
+          elif [ -n "$VERSION_INPUT" ]; then
+            export VERSION="$VERSION_INPUT"
+          fi
+          if [ -n "$FEED_INPUT" ]; then export SPARKLE_FEED_URL="$FEED_INPUT"; fi
+          scripts/make-app.sh
+          /usr/libexec/PlistBuddy -c 'Print' build/FMObjectClip.app/Contents/Info.plist
+          ls build/FMObjectClip.app/Contents/Frameworks
+
+      # A temporary keychain with the certificate. The last step deletes it.
+      - name: Keychain
+        if: env.APPLE_CERTIFICATE != ''
+        env:
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password=$(openssl rand -base64 32)
+          echo "::add-mask::$password"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -f pkcs12 -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          security find-identity -v -p codesigning "$keychain"
+
+      - name: Sign and notarize
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -z "$APPLE_CERTIFICATE" ]; then
+            echo "::warning::APPLE_CERTIFICATE is not set. The app is not signed or notarized."
+            unset APPLE_SIGNING_IDENTITY
+          elif [ -z "$APPLE_SIGNING_IDENTITY" ]; then
+            echo "::error::APPLE_CERTIFICATE is set, but APPLE_SIGNING_IDENTITY is not."
+            exit 1
+          elif [ -z "$APPLE_ID" ] || [ -z "$APPLE_PASSWORD" ] || [ -z "$APPLE_TEAM_ID" ]; then
+            echo "::warning::APPLE_ID, APPLE_PASSWORD or APPLE_TEAM_ID is not set. The app is signed but not notarized."
+          fi
+          scripts/sign-and-notarize.sh
+
+      # Sparkle's feed for the in-app updater: the EdDSA signature of the notarized zip, in appcast.xml.
+      - name: Appcast
+        env:
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -z "$SPARKLE_ED_PRIVATE_KEY" ]; then
+            echo "::warning::SPARKLE_ED_PRIVATE_KEY is not set. There is no appcast.xml, so the in-app updater does not offer this build."
+            exit 0
+          fi
+          zip=$(ls build/FMObjectClip-*.zip)
+          version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' build/FMObjectClip.app/Contents/Info.plist)
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/v$version/$(basename "$zip")"
+          # The release notes that GitHub makes for the tag. Without them, the feed links the release page only.
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$GITHUB_REF_NAME" --jq .body > build/notes.md || rm -f build/notes.md
+          fi
+          scripts/make-appcast.sh "$zip" "$version" "$url" build/notes.md > build/appcast.xml
+          cat build/appcast.xml
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fm-object-clip-macos
+          path: |
+            build/FMObjectClip-*.zip
+            build/appcast.xml
+
+      - name: Draft release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft --generate-notes
+          gh release upload "$GITHUB_REF_NAME" --clobber build/FMObjectClip-*.zip
+          # The update feed. When the release is published, releases/latest/download/appcast.xml is this file.
+          if [ -f build/appcast.xml ]; then gh release upload "$GITHUB_REF_NAME" --clobber build/appcast.xml; fi
+
+      - name: Delete the keychain
+        if: always() && env.APPLE_CERTIFICATE != ''
+        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true

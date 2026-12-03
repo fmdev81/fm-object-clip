@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject var model: AppModel
+    @EnvironmentObject var updater: AppUpdater
     @Environment(\.openWindow) private var openWindow
     @Environment(\.undoManager) private var undoManager
     @State private var keyMonitor: Any?
@@ -96,6 +97,16 @@ struct ContentView: View {
                 }
                 .pickerStyle(.segmented)
                 .help("Filter by class")
+            }
+            // A found update that is not installed: click to open Sparkle's window (Install Update).
+            if let version = updater.available {
+                ToolbarItem(placement: .primaryAction) {
+                    Button { updater.checkForUpdates() } label: {
+                        Label("Update \(version)", systemImage: "arrow.down.circle")
+                            .labelStyle(.titleAndIcon)
+                    }
+                    .help("fm-object-clip \(version) is ready to install. Click to install it and relaunch the app.")
+                }
             }
             ToolbarItem(placement: .primaryAction) {
                 Toggle(isOn: $model.showArchived) {

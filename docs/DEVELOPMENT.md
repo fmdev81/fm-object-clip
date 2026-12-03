@@ -31,6 +31,48 @@ The script also writes the SDK version into the binary, because SwiftPM writes t
 
 The binary has an ad hoc signature, because Apple silicon runs only signed code. The bundle has no Developer ID signature and is not notarized. To open the app, double-click `build/FMObjectClip.app` in Finder, or run `open build/FMObjectClip.app`. If macOS does not open the app the first time, right-click the app and select **Open**. To install it, copy `build/FMObjectClip.app` to `/Applications`.
 
+## Release builds
+
+`.github/workflows/release.yml` builds the release. Push a tag such as `v1.2` (`git tag v1.2 && git push origin v1.2`). The workflow runs `swift test`, builds the app with version 1.2, signs it with the Developer ID, notarizes it, and attaches `FMObjectClip-1.2.zip` to a draft release. Check the draft and publish it. To try the workflow without a tag, run it from the **Actions** tab: the zip is then a workflow artifact only.
+
+The workflow uses these repository secrets (the same names as in the skiff repository):
+
+| Secret | Value |
+|---|---|
+| `APPLE_CERTIFICATE` | The Developer ID Application certificate and key (.p12), base64 |
+| `APPLE_CERTIFICATE_PASSWORD` | The password of the .p12 |
+| `APPLE_SIGNING_IDENTITY` | `Developer ID Application: SOLUTIONS CAY LLC (4HC359HY6W)` |
+| `APPLE_ID` | The Apple ID for notarization |
+| `APPLE_PASSWORD` | An app-specific password of that Apple ID |
+| `APPLE_TEAM_ID` | `4HC359HY6W` |
+| `SPARKLE_ED_PRIVATE_KEY` | The private EdDSA key of the in-app updater: base64 of the 32-byte Ed25519 seed (the format of Sparkle's `generate_keys -x`) |
+
+Without `APPLE_CERTIFICATE`, the workflow shows a warning and makes a zip of the ad hoc app. Without `SPARKLE_ED_PRIVATE_KEY`, the workflow shows a warning and makes no `appcast.xml`.
+
+### In-app updates
+
+The app updates itself with [Sparkle 2](https://sparkle-project.org) (a SwiftPM dependency in `Package.swift`).
+
+- `scripts/make-app.sh` copies `Sparkle.framework` into `Contents/Frameworks`, adds the rpath `@executable_path/../Frameworks` to the binary, and writes these keys into `Info.plist`: `SUFeedURL`, `SUPublicEDKey`, `SUEnableAutomaticChecks` (yes), `SUScheduledCheckInterval` (1 day) and `SUVerifyUpdateBeforeExtraction`. `SPARKLE_FEED_URL` and `SPARKLE_PUBLIC_ED_KEY` change the feed and the key.
+- `scripts/sign-and-notarize.sh` signs Sparkle's code first, in the order of Sparkle's documentation: `Installer.xpc`, `Downloader.xpc` (it keeps its entitlements), `Autoupdate`, `Updater.app`, then the framework. Then it signs the CLI, the app binary and the bundle.
+- The release workflow signs the notarized zip with `SPARKLE_ED_PRIVATE_KEY` (Sparkle's `sign_update`, from the Sparkle package that SwiftPM downloaded) and writes `appcast.xml` with `scripts/make-appcast.sh`. On a tag, it attaches `appcast.xml` to the draft release, next to the zip.
+- The feed URL is `https://github.com/solutionscay/fm-object-clip/releases/latest/download/appcast.xml`. GitHub sends that URL to the `appcast.xml` of the latest published release (drafts and pre-releases do not count). So the app sees a new version only when you publish its release.
+- The app checks the feed at launch and once a day, and **fm-object-clip > Check for Updates…** checks at once. When it finds a version with a higher `CFBundleVersion`, Sparkle shows its window: **Install Update** downloads the zip and checks its EdDSA signature, and **Install and Relaunch** replaces the app and opens the new version. If the app was not just launched, the window stays closed and an **Update** button shows in the toolbar. **Settings > General > Updates** shows the version, the automatic-check setting and a found update.
+- The updater is off in `swift run` (there is no app bundle).
+
+The public key is in `scripts/make-app.sh`. If you change the key pair, set the new private key with `gh secret set SPARKLE_ED_PRIVATE_KEY` and put the new public key in `scripts/make-app.sh`. A copy of the app with the old public key does not accept an update signed with the new key, so keep the private key in a password manager.
+
+To try an update before a release, run the workflow from the **Actions** tab with a lower **version** (for example `1.1.0`). Install that build. Its updater then offers the latest published release, if that release has an `appcast.xml`. The **feed** input points a test build at another feed.
+
+To sign on your Mac, with the Developer ID identity in your keychain:
+
+```bash
+scripts/make-app.sh
+APPLE_SIGNING_IDENTITY="Developer ID Application: SOLUTIONS CAY LLC (4HC359HY6W)" scripts/sign-and-notarize.sh
+```
+
+`scripts/sign-and-notarize.sh` signs the CLI, the app binary and the bundle with the hardened runtime and a timestamp, and writes `build/FMObjectClip-<version>.zip`. To notarize too, also set `APPLE_ID`, `APPLE_PASSWORD` and `APPLE_TEAM_ID`. The app needs no entitlements. `VERSION=1.2 scripts/make-app.sh` sets the version.
+
 ## The icon
 
 The icon is `Resources/AppIcon.icns`. `scripts/make-icon.swift` draws it, and `scripts/make-icon.sh` makes the `.icns` file with `sips` and `iconutil`. To change the icon, change `make-icon.swift` and run `scripts/make-icon.sh`.
