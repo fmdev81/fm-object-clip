@@ -22,4 +22,14 @@ public enum FMClass: String, CaseIterable, Codable, Sendable {
         case .XML2: return "Layout"
         }
     }
+
+    /// The objects of the class, for "Copy Script Steps" in the context menu of an entry.
+    public var objectName: String {
+        switch self {
+        case .XMSS: return "Script Steps"
+        case .XMTB: return "Tables"
+        case .XMFD: return "Fields"
+        case .XML2: return "Layout Objects"
+        }
+    }
 }

@@ -43,27 +43,43 @@ public enum HistoryTree {
     }
 
 
+    /// True when the entry is archived, or its folder is archived.
+    public static func isArchived(_ entry: HistoryEntry, archivedFolders: Set<String>) -> Bool {
+        entry.isArchivedEntry || (entry.folder.map { archivedFolders.contains($0) } ?? false)
+    }
+
     /// - Parameters:
     ///   - entries: all the entries, newest first.
     ///   - folders: all the folders, also the empty folders.
     ///   - expanded: the folders that the user expanded.
     ///   - noFolderExpanded: true when the group "No Folder" is expanded.
     ///   - active: true while a type filter or a search is active. Then only the folders with a match show, expanded.
+    ///   - archivedFolders: the archived folders.
+    ///   - showArchived: false for the main list: no archived folder and no archived entry. True for the archive
+    ///     view: the archived folders with all their entries, then the other folders that have archived entries (with
+    ///     only those entries), then the archived entries in no folder. Each entry shows in one of the two views.
     ///   - matches: true for an entry that matches the type filter and the search.
     public static func rows(entries: [HistoryEntry], folders: [String], expanded: Set<String>,
                             noFolderExpanded: Bool = true, active: Bool,
+                            archivedFolders: Set<String> = [], showArchived: Bool = false,
                             matches: (HistoryEntry) -> Bool) -> [TreeRow] {
+        let inView = entries.filter { isArchived($0, archivedFolders: archivedFolders) == showArchived }
         var rows: [TreeRow] = []
-        for folder in folders {
-            let inFolder = ordered(entries.filter { $0.folder == folder })
+        // In the archive view, the archived folders come first, then the other folders with archived entries.
+        let order = showArchived ? folders.filter { archivedFolders.contains($0) } + folders.filter { !archivedFolders.contains($0) }
+                                 : folders.filter { !archivedFolders.contains($0) }
+        for folder in order {
+            let inFolder = ordered(inView.filter { $0.folder == folder })
             let shown = active ? inFolder.filter(matches) : inFolder
             if active && shown.isEmpty { continue }
+            // In the archive view, a folder that is not archived shows only when it has archived entries.
+            if showArchived && !archivedFolders.contains(folder) && inFolder.isEmpty { continue }
             let open = active || expanded.contains(folder)
             rows.append(TreeRow(kind: .folder(name: folder, count: shown.count, expanded: open)))
             if open { rows += shown.map { TreeRow(kind: .entry($0, indented: true)) } }
         }
         let known = Set(folders)
-        let loose = entries.filter { $0.folder == nil || !known.contains($0.folder!) }
+        let loose = inView.filter { $0.folder == nil || !known.contains($0.folder!) }
         let shownLoose = active ? loose.filter(matches) : loose
         if !shownLoose.isEmpty {
             let open = active || noFolderExpanded

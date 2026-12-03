@@ -4,11 +4,12 @@ import Foundation
 /// and the settings. The file is UTF-8 JSON, pretty-printed, with sorted keys:
 ///
 ///     { "format": "fm-object-clip-backup", "version": 1, "created": "<ISO time>",
-///       "folders": [...], "settings": { ... } or null,
+///       "folders": [...], "archivedFolders": [...], "settings": { ... } or null,
 ///       "entries": [ { <the fields of index.json>, "data": "<base64 of the XML bytes>" }, ... ] }
 ///
 /// The entries are in the order of the index (newest first). The XML is base64, so the bytes stay exact and the
-/// sha256 of each entry stays correct.
+/// sha256 of each entry stays correct. `archivedFolders` is optional: a backup from an earlier version has no
+/// archived folders, and an earlier version ignores the key.
 public struct Backup {
     public static let format = "fm-object-clip-backup"
     /// The version of the file format that this code writes and reads. A file with a higher version is refused.
@@ -27,13 +28,16 @@ public struct Backup {
 
     public var created: String
     public var folders: [String]
+    /// The archived folders, a subset of `folders`.
+    public var archivedFolders: [String]
     /// The object of `settings.json`, or nil if the history has no settings file. The backup does not look at its keys.
     public var settings: [String: Any]?
     public var items: [Item]
 
-    public init(created: String, folders: [String], settings: [String: Any]?, items: [Item]) {
+    public init(created: String, folders: [String], archivedFolders: [String] = [], settings: [String: Any]?, items: [Item]) {
         self.created = created
         self.folders = folders
+        self.archivedFolders = archivedFolders
         self.settings = settings
         self.items = items
     }
@@ -98,6 +102,7 @@ public struct Backup {
             "version": Self.version,
             "created": created,
             "folders": folders,
+            "archivedFolders": archivedFolders,
             "settings": settings as Any? ?? NSNull(),
             "entries": list,
         ]
@@ -136,6 +141,12 @@ public struct Backup {
         if version != Self.version { throw BackupError.unknownVersion(version) }
 
         guard let folders = root["folders"] as? [String] else { throw BackupError.notBackup("no folder list") }
+        let archivedFolders: [String]
+        switch root["archivedFolders"] {
+        case nil, is NSNull: archivedFolders = []
+        case let list as [String]: archivedFolders = list
+        default: throw BackupError.notBackup("the archived folders are not a list of names")
+        }
         var settings: [String: Any]?
         switch root["settings"] {
         case nil, is NSNull: settings = nil
@@ -167,7 +178,8 @@ public struct Backup {
             entry.canonical = Canonical.key(for: bytes)
             items.append(Item(entry: entry, data: bytes))
         }
-        return Backup(created: root["created"] as? String ?? "", folders: folders, settings: settings, items: items)
+        return Backup(created: root["created"] as? String ?? "", folders: folders, archivedFolders: archivedFolders,
+                      settings: settings, items: items)
     }
 
     /// The id becomes a file name (`<id>.xml`): it must not go out of the history folder or make a hidden file.
@@ -219,7 +231,8 @@ extension HistoryStore {
         if let data = try? Data(contentsOf: SettingsStore.url(in: folder)) {
             settings = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         }
-        return Backup(created: Self.isoTime(now), folders: folders, settings: settings, items: items)
+        return Backup(created: Self.isoTime(now), folders: folders, archivedFolders: archivedFolders, settings: settings,
+                      items: items)
     }
 
     /// Adds the entries of the backup that are not in the history. An entry with the same class and the same content
@@ -232,11 +245,15 @@ extension HistoryStore {
             var result = MergeResult()
             var written: [URL] = []
             let oldFolders = folders
+            let oldArchived = archivedFolders
             do {
+                // A folder that the merge adds keeps its archive state from the backup. A folder that exists keeps its state.
+                let archivedInBackup = Set(backup.archivedFolders.compactMap { Self.cleanName($0)?.lowercased() })
                 func folderName(_ name: String?) -> String? {
                     guard let clean = Self.cleanName(name) else { return nil }
                     if let existing = existingFolder(clean) { return existing }
                     folders.append(clean)
+                    if archivedInBackup.contains(clean.lowercased()) { archivedFolders.append(clean) }
                     result.foldersAdded += 1
                     return clean
                 }
@@ -264,13 +281,17 @@ extension HistoryStore {
                     entries.insert(entry, at: i)
                     result.added += 1
                 }
-                if result.foldersAdded > 0 { try saveFolders() }
+                if result.foldersAdded > 0 {
+                    try saveFolders()
+                    if archivedFolders != oldArchived { try saveArchivedFolders() }
+                }
                 if result.added > 0 { try saveIndex() }
             } catch {
                 // Nothing changes: remove the new files and read the old index and folders again.
                 for url in written { try? FileManager.default.removeItem(at: url) }
                 folders = oldFolders
-                if result.foldersAdded > 0 { try? saveFolders() }
+                archivedFolders = oldArchived
+                if result.foldersAdded > 0 { try? saveFolders(); try? saveArchivedFolders() }
                 try? reload()
                 throw error
             }
@@ -296,6 +317,7 @@ extension HistoryStore {
             let newEntries = backup.items.map(\.entry)
             let oldEntries = entries
             let oldFolders = folders
+            let oldArchived = archivedFolders
 
             // The old bytes, to put back if a step fails.
             var restoreFiles: [(URL, Data?)] = []
@@ -320,6 +342,9 @@ extension HistoryStore {
                 }
                 folders = newFolders
                 try saveFolders()
+                let archivedNames = Set(backup.archivedFolders.compactMap { Self.cleanName($0) })
+                archivedFolders = newFolders.filter { archivedNames.contains($0) }
+                try saveArchivedFolders()
                 entries = newEntries
                 try saveIndex()  // the commit point
             } catch {
@@ -328,7 +353,9 @@ extension HistoryStore {
                 }
                 entries = oldEntries
                 folders = oldFolders
+                archivedFolders = oldArchived
                 try? saveFolders()
+                try? saveArchivedFolders()
                 throw error
             }
             // Remove the XML files that the new index does not use. Compare without case: on a case-insensitive volume

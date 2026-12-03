@@ -1,14 +1,15 @@
 import AppKit
 import FMClipCore
 
-/// The settings operations of the app. The Settings window (SettingsView) calls them.
+/// The settings operations of the app. The settings page (SettingsPage) calls them.
 /// Each change goes through the store: it locks the history, writes `settings.json` and applies a lower limit at once.
 extension AppModel {
     /// The label of the group of the entries in no folder, and of that item in the Move to Folder menus.
     var uncategorizedName: String { settings.displayName }
 
     /// The number of uncategorized entries now.
-    var uncategorizedCount: Int { entries.filter { $0.folder == nil }.count }
+    /// The number of uncategorized entries now. Archived entries do not count (the limit never deletes them).
+    var uncategorizedCount: Int { entries.filter { $0.folder == nil && !$0.isArchivedEntry }.count }
 
     /// The AppKit appearance of a settings value: nil (follow the system), Aqua or Dark Aqua.
     static func nsAppearance(for value: String) -> NSAppearance? {

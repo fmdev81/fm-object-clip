@@ -7,6 +7,21 @@ import UniformTypeIdentifiers
 final class AppModel: ObservableObject {
     @Published private(set) var entries: [HistoryEntry] = []
     @Published private(set) var folders: [String] = []
+    /// The archived folders (a subset of `folders`).
+    @Published private(set) var archivedFolders: [String] = []
+    /// False: the list shows the active folders and entries. True (View > Show Archived): the list shows only the
+    /// archived folders and entries. Each entry shows in one of the two views.
+    @Published var showArchived = false {
+        didSet {
+            guard showArchived != oldValue else { return }
+            selectedFolder = nil
+            selectedNoFolder = false
+            dropHiddenSelection()
+        }
+    }
+    /// The page of the main window: the history (the list and the detail pane) or the settings.
+    enum Page { case history, settings }
+    @Published var page: Page = .history
     /// The folders that show their entries. The app keeps this set between launches.
     @Published var expandedFolders: Set<String> {
         didSet {
@@ -190,6 +205,7 @@ final class AppModel: ObservableObject {
             self.store = store
             entries = store.entries
             folders = store.folders
+            archivedFolders = store.archivedFolders
             settings = store.settings
             loadedGeneration = store.generation
         } catch {
@@ -226,7 +242,7 @@ final class AppModel: ObservableObject {
         }
         let newSettings = store.settings
         if newSettings != settings { settings = newSettings }
-        guard store.entries != entries || store.folders != folders else { return }
+        guard store.entries != entries || store.folders != folders || store.archivedFolders != archivedFolders else { return }
         refresh()
         expandNewFolders(since: before)
     }
@@ -247,7 +263,8 @@ final class AppModel: ObservableObject {
     /// The rows of the list: folders with their entries, then the entries in no folder.
     var rows: [TreeRow] {
         HistoryTree.rows(entries: entries, folders: folders, expanded: expandedFolders, noFolderExpanded: noFolderExpanded,
-                         active: isFiltering, matches: matches)
+                         active: isFiltering, archivedFolders: Set(archivedFolders), showArchived: showArchived,
+                         matches: matches)
     }
 
     /// The entries that the list shows now, in the order of the list.
@@ -421,7 +438,8 @@ final class AppModel: ObservableObject {
         dropStaleCaches(old: entries, new: store.entries)
         entries = store.entries
         folders = store.folders
-        if let f = selectedFolder, !folders.contains(f) { selectedFolder = nil }
+        archivedFolders = store.archivedFolders
+        if let f = selectedFolder, !visibleFolderRows.contains(f) { selectedFolder = nil }
         // Forget the open state of folders that do not exist now (deleted or renamed, also by another process).
         let known = expandedFolders.intersection(folders)
         if known != expandedFolders { expandedFolders = known }
@@ -542,14 +560,38 @@ final class AppModel: ObservableObject {
 
     /// True when the selected folder can move one place up (offset -1) or down (offset 1): File > Move Folder Up/Down.
     func canMoveSelectedFolder(by offset: Int) -> Bool {
-        guard let f = selectedFolder, let i = folders.firstIndex(of: f) else { return false }
-        return folders.indices.contains(i + offset)
+        guard let f = selectedFolder else { return false }
+        return canMoveFolder(f, by: offset)
     }
 
     /// Moves the selected folder one place up (offset -1) or down (offset 1), with Undo.
     func moveSelectedFolder(by offset: Int) {
-        guard canMoveSelectedFolder(by: offset), let f = selectedFolder, let i = folders.firstIndex(of: f) else { return }
-        moveFolder(f, to: i + offset)
+        guard let f = selectedFolder else { return }
+        moveFolder(f, by: offset)
+    }
+
+    /// The folders that Move Folder Up and Move Folder Down step through: the active folders in the main list, the
+    /// archived folders in the archive view. A step over a hidden folder goes to the next folder of the same view.
+    var orderedFolders: [String] {
+        folders.filter { archivedFolders.contains($0) == showArchived }
+    }
+
+    func canMoveFolder(_ name: String, by offset: Int) -> Bool {
+        guard let i = orderedFolders.firstIndex(of: name) else { return false }
+        return orderedFolders.indices.contains(i + offset)
+    }
+
+    /// Moves a folder one place up or down among the folders of this view, with Undo.
+    func moveFolder(_ name: String, by offset: Int) {
+        let order = orderedFolders
+        guard let i = order.firstIndex(of: name), order.indices.contains(i + offset),
+              let to = folders.firstIndex(of: order[i + offset]) else { return }
+        moveFolder(name, to: to)
+    }
+
+    /// The folder rows that the list can show now (for the selection of a folder row).
+    var visibleFolderRows: [String] {
+        rows.compactMap { if case .folder(let name, _, _) = $0.kind { return name } else { return nil } }
     }
 
     /// Moves an entry to a folder, or to no folder (nil).
@@ -563,6 +605,187 @@ final class AppModel: ObservableObject {
 
     func count(in folder: String) -> Int {
         entries.filter { $0.folder == folder }.count
+    }
+
+    /// The folders of the Move to Folder menus: the active folders, and in the archive view also the archived folders.
+    /// The main list never offers an archived folder, because an entry that goes there leaves the list.
+    var moveTargets: [String] {
+        showArchived ? folders : folders.filter { !archivedFolders.contains($0) }
+    }
+
+    // MARK: - Archive
+
+    func isFolderArchived(_ name: String) -> Bool { archivedFolders.contains(name) }
+
+    /// True when the entry is archived, or its folder is archived.
+    func isArchived(_ entry: HistoryEntry) -> Bool {
+        HistoryTree.isArchived(entry, archivedFolders: Set(archivedFolders))
+    }
+
+    /// The number of archived entries (the entry or its folder) and of archived folders, for the Settings page.
+    var archivedEntryCount: Int { entries.filter(isArchived).count }
+
+    /// File > Archive in the main list, File > Unarchive in the archive view.
+    var archiveMenuTitle: String {
+        let n = selectedEntries.count
+        let verb = showArchived ? "Unarchive" : "Archive"
+        return n > 1 ? "\(verb) \(n) Entries" : verb
+    }
+
+    /// True when File > Archive (or Unarchive) can act. Unarchive of an entry in an archived folder moves the entry to
+    /// the uncategorized group; the folder stays archived.
+    var canArchiveSelection: Bool {
+        archiveTargets(selectedEntries).isEmpty == false
+    }
+
+    /// The entries that Archive (main list) or Unarchive (archive view) changes.
+    func archiveTargets(_ list: [HistoryEntry]) -> [HistoryEntry] {
+        showArchived ? list.filter(isArchived) : list.filter { !isArchived($0) }
+    }
+
+    /// Archives the selected entries (main list) or puts them back (archive view). Edit > Undo reverses it.
+    func archiveSelected() {
+        let ids = archiveTargets(selectedEntries).map(\.id)
+        if showArchived { unarchive(ids: ids) } else { setArchived(ids: ids, true) }
+    }
+
+    func contextArchive(_ id: HistoryEntry.ID) {
+        contextClick(id)
+        archiveSelected()
+    }
+
+    /// The title of Archive in the context menu of this row.
+    func contextArchiveTitle(for id: HistoryEntry.ID) -> String {
+        let n = contextTargets(for: id).count
+        let verb = showArchived ? "Unarchive" : "Archive"
+        return n > 1 ? "\(verb) \(n) Entries" : verb
+    }
+
+    func contextCanArchive(_ id: HistoryEntry.ID) -> Bool {
+        !archiveTargets(contextTargets(for: id)).isEmpty
+    }
+
+    /// Archives (true) or unarchives (false) the entries, with Undo.
+    func setArchived(ids: [HistoryEntry.ID], _ archived: Bool) {
+        guard let store, !ids.isEmpty else { return }
+        let changed: [HistoryEntry]
+        do { changed = try store.setArchived(ids: ids, archived) } catch {
+            errorMessage = error.localizedDescription
+            return
+        }
+        refresh()
+        guard !changed.isEmpty else { return }
+        let changedIDs = changed.map(\.id)
+        undoManager?.registerUndo(withTarget: self) { model in model.setArchived(ids: changedIDs, !archived) }
+        let what = changed.count == 1 ? "“\(changed[0].displayTitle)”" : "\(changed.count) Entries"
+        undoManager?.setActionName("\(archived ? "Archive" : "Unarchive") \(what)")
+    }
+
+    /// Puts archived entries back in the main list, with Undo. An entry in an archived folder goes to the uncategorized
+    /// group (the folder stays archived), and a short note says so. Undo puts each entry back in its folder.
+    func unarchive(ids: [HistoryEntry.ID]) {
+        guard let store, !ids.isEmpty else { return }
+        let result: HistoryStore.UnarchiveResult
+        do { result = try store.unarchive(ids: ids) } catch {
+            errorMessage = error.localizedDescription
+            return
+        }
+        refresh()
+        guard !result.changed.isEmpty else { return }
+        if !result.movedToUncategorized.isEmpty {
+            let n = result.movedToUncategorized.count
+            showNotice(n == 1 ? "Moved to \(uncategorizedName)" : "Moved \(n) entries to \(uncategorizedName)")
+        }
+        let previous = result.previous
+        undoManager?.registerUndo(withTarget: self) { model in model.restoreArchiveState(previous) }
+        let what = result.changed.count == 1 ? "“\(result.changed[0].displayTitle)”" : "\(result.changed.count) Entries"
+        undoManager?.setActionName("Unarchive \(what)")
+    }
+
+    /// The Undo of `unarchive(ids:)`: each entry goes back to its folder and its archive mark. Redo unarchives again.
+    func restoreArchiveState(_ states: [HistoryStore.ArchiveState]) {
+        guard let store, !states.isEmpty else { return }
+        let changed: [HistoryEntry]
+        do { changed = try store.restoreArchiveState(states) } catch {
+            errorMessage = error.localizedDescription
+            return
+        }
+        refresh()
+        guard !changed.isEmpty else { return }
+        let ids = changed.map(\.id)
+        undoManager?.registerUndo(withTarget: self) { model in model.unarchive(ids: ids) }
+        let what = changed.count == 1 ? "“\(changed[0].displayTitle)”" : "\(changed.count) Entries"
+        undoManager?.setActionName("Unarchive \(what)")
+    }
+
+    // MARK: - Notice
+
+    /// A short note at the bottom of the window (for example "Moved to Uncategorized"). It goes after a few seconds.
+    @Published private(set) var notice: String?
+    private var noticeClear: DispatchWorkItem?
+
+    func showNotice(_ text: String, seconds: Double = 3) {
+        noticeClear?.cancel()
+        notice = text
+        let clear = DispatchWorkItem { [weak self] in
+            if self?.notice == text { self?.notice = nil }
+        }
+        noticeClear = clear
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: clear)
+    }
+
+    /// Archives (true) or unarchives (false) a folder with all its entries, with Undo.
+    func setFolderArchived(_ name: String, _ archived: Bool) {
+        guard let store, isFolderArchived(name) != archived else { return }
+        do { try store.setFolderArchived(name, archived) } catch {
+            errorMessage = error.localizedDescription
+            return
+        }
+        if selectedFolder == name { selectedFolder = nil }
+        refresh()
+        undoManager?.registerUndo(withTarget: self) { model in model.setFolderArchived(name, !archived) }
+        undoManager?.setActionName("\(archived ? "Archive" : "Unarchive") Folder")
+    }
+
+    // MARK: - Copy Name
+
+    /// Puts the title of the entry (the name, else the automatic title) on the clipboard as plain text. The app does
+    /// not keep plain text, so this makes no entry.
+    func copyName(_ entry: HistoryEntry, to pasteboard: NSPasteboard = .general) {
+        pasteboard.clearContents()
+        pasteboard.setString(entry.displayTitle, forType: .string)
+        showNameCopied(entry.id)
+    }
+
+    func contextCopyName(_ id: HistoryEntry.ID) {
+        contextClick(id)
+        guard !contextActsOnMany(id), let e = selected else { return }
+        copyName(e)
+    }
+
+    /// The entry whose name the app copied last, for about one second (the copy icon in the detail pane shows a check).
+    @Published var nameCopiedID: HistoryEntry.ID?
+    private var nameCopiedClear: DispatchWorkItem?
+
+    private func showNameCopied(_ id: HistoryEntry.ID) {
+        nameCopiedClear?.cancel()
+        nameCopiedID = id
+        let clear = DispatchWorkItem { [weak self] in
+            if self?.nameCopiedID == id { self?.nameCopiedID = nil }
+        }
+        nameCopiedClear = clear
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.1, execute: clear)
+    }
+
+    // MARK: - Settings page
+
+    /// Fm-object-clip > Settings… (Cmd+,): shows the settings page in the main window.
+    func showSettings() { page = .settings }
+
+    /// Back to the list (the History button, or Escape).
+    func showHistory() {
+        page = .history
+        DispatchQueue.main.async { [weak self] in self?.focusList() }
     }
 
     func copySelected() {

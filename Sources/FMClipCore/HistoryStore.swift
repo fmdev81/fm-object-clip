@@ -20,12 +20,18 @@ public struct HistoryEntry: Codable, Identifiable, Hashable, Sendable {
     /// The canonical key of the XML (see Canonical). The duplicate check uses it. Nil for an entry from an earlier
     /// version: the store makes it when it needs it.
     public var canonical: String?
+    /// True when the user archived the entry. Nil (not in the index) when the entry is not archived. An entry in an
+    /// archived folder is also archived (see `HistoryStore.isArchived`), with no value here.
+    public var archived: Bool? = nil
 
     /// The title to show: the name if the entry has one, else the automatic title.
     public var displayTitle: String { name ?? title }
 
+    /// True when the entry itself is archived (not only its folder).
+    public var isArchivedEntry: Bool { archived == true }
+
     enum CodingKeys: String, CodingKey {
-        case id, cls = "class", time, title, titleVersion, sha256, source, name, folder, canonical
+        case id, cls = "class", time, title, titleVersion, sha256, source, name, folder, canonical, archived
     }
 }
 
@@ -49,8 +55,8 @@ public struct RestoreRecord: Codable, Equatable, Sendable {
     }
 }
 
-/// The history on disk: one `<id>.xml` file for each entry, one `index.json` (newest entry first) and one
-/// `folders.json` (the folder names, also the empty folders).
+/// The history on disk: one `<id>.xml` file for each entry, one `index.json` (newest entry first), one
+/// `folders.json` (the folder names, also the empty folders) and one `archived-folders.json` (the archived folders).
 /// The files are plain, so scripts and agents can read them without the app.
 ///
 /// More than one process can use the same history at the same time (the app and fm-object-clip-cli).
@@ -89,11 +95,15 @@ public final class HistoryStore {
     public internal(set) var entries: [HistoryEntry] = []
     /// The folders, in the order of the user (new folders at the end). Folders are flat.
     public internal(set) var folders: [String] = []
+    /// The archived folders, a subset of `folders`. The file `archived-folders.json` keeps them. A separate file, so
+    /// that `folders.json` keeps its format for earlier versions of the app and the CLI.
+    public internal(set) var archivedFolders: [String] = []
     /// The messages of the repair at open, for example an `.xml` file with no index entry.
     public private(set) var repairLog: [String] = []
 
     private var indexURL: URL { folder.appendingPathComponent("index.json") }
     private var foldersURL: URL { folder.appendingPathComponent("folders.json") }
+    private var archivedFoldersURL: URL { folder.appendingPathComponent("archived-folders.json") }
     private var lockURL: URL { folder.appendingPathComponent(".lock") }
     var restoreURL: URL { folder.appendingPathComponent(".last-restore.json") }
 
@@ -142,6 +152,12 @@ public final class HistoryStore {
             folders = try JSONDecoder().decode([String].self, from: data)
         } else {
             folders = []
+        }
+        if let data = try? Data(contentsOf: archivedFoldersURL), !data.isEmpty,
+           let names = try? JSONDecoder().decode([String].self, from: data) {
+            archivedFolders = names.filter { folders.contains($0) }
+        } else {
+            archivedFolders = []
         }
     }
 
@@ -219,10 +235,15 @@ public final class HistoryStore {
                 entry.time = time
                 if let name { entry.name = name }
                 if let folder { entry.folder = folder }
+                // A new capture always shows in the main list: the entry and its folder are not archived now.
+                entry.archived = nil
+                try unarchiveFolderUnlocked(entry.folder)
                 entries.insert(entry, at: 0)
+                trimToLimit()
                 try saveIndex()
                 return entry
             }
+            try unarchiveFolderUnlocked(folder)
             let entry = HistoryEntry(id: Self.makeID(now), cls: cls, time: time,
                                      title: Titles.title(for: cls, data: data, time: time), titleVersion: Titles.version,
                                      sha256: hash, source: source, name: name, folder: folder, canonical: key)
@@ -288,14 +309,15 @@ public final class HistoryStore {
 
     /// Deletes the oldest uncategorized entries over the limit, and returns them. The limit counts only the entries in
     /// no folder. Call it under the lock.
+    /// The entries with an id in `keep` stay (for example the entries that an unarchive just put back).
     @discardableResult
-    func trimToLimit() -> [HistoryEntry] {
+    func trimToLimit(keep: Set<String> = []) -> [HistoryEntry] {
         var excess = uncategorizedCount - limit
         guard excess > 0 else { return [] }
         var gone: [HistoryEntry] = []
         var i = entries.count - 1
         while excess > 0, i >= 0 {
-            if entries[i].folder == nil {
+            if entries[i].folder == nil && !entries[i].isArchivedEntry && !keep.contains(entries[i].id) {
                 gone.append(entries.remove(at: i))
                 excess -= 1
             }
@@ -315,9 +337,10 @@ public final class HistoryStore {
             .contains { $0.caseInsensitiveCompare(name) == .orderedSame }
     }
 
-    /// The number of uncategorized entries (entries in no folder).
+    /// The number of uncategorized entries (entries in no folder that are not archived). The limit counts them.
+    /// Archived entries do not count, and the store never deletes them.
     public var uncategorizedCount: Int {
-        entries.reduce(0) { $0 + ($1.folder == nil ? 1 : 0) }
+        entries.reduce(0) { $0 + ($1.folder == nil && !$1.isArchivedEntry ? 1 : 0) }
     }
 
     /// Gives the entry a name. An empty name removes the name, and the entry shows its automatic title again.
@@ -339,7 +362,7 @@ public final class HistoryStore {
             guard let i = entries.firstIndex(where: { $0.id == id }) else { return nil }
             entries[i].folder = try Self.cleanName(folder).map(makeFolderUnlocked)
             let entry = entries[i]
-            trimToLimit()
+            trimToLimit(keep: [entry.id])  // a move to no folder never deletes the moved entry
             try saveIndex()
             return entry
         }
@@ -357,7 +380,7 @@ public final class HistoryStore {
                 moved.append(entries[i])
             }
             guard !moved.isEmpty else { return [] }
-            trimToLimit()
+            trimToLimit(keep: Set(moved.map(\.id)))  // a move to no folder never deletes the moved entries
             try saveIndex()
             return moved
         }
@@ -427,6 +450,10 @@ public final class HistoryStore {
             if let other = existingFolder(clean), other != current { throw FolderError.exists(other) }
             folders[folders.firstIndex(of: current)!] = clean
             for i in entries.indices where entries[i].folder == current { entries[i].folder = clean }
+            if let a = archivedFolders.firstIndex(of: current) {
+                archivedFolders[a] = clean
+                try saveArchivedFolders()
+            }
             try saveFolders()
             try saveIndex()
             return clean
@@ -434,15 +461,22 @@ public final class HistoryStore {
     }
 
     /// Deletes a folder and returns the number of its entries. Its entries stay in the history, in no folder.
+    /// The entries of an archived folder stay archived: they become archived entries in no folder.
     @discardableResult
     public func deleteFolder(_ name: String) throws -> Int {
         try withLock {
             guard let current = existingFolder(name) else { throw FolderError.notFound(name) }
+            let wasArchived = archivedFolders.contains(current)
             folders.removeAll { $0 == current }
             var moved = 0
             for i in entries.indices where entries[i].folder == current {
                 entries[i].folder = nil
+                if wasArchived { entries[i].archived = true }
                 moved += 1
+            }
+            if wasArchived {
+                archivedFolders.removeAll { $0 == current }
+                try saveArchivedFolders()
             }
             trimToLimit()
             try saveFolders()
@@ -470,6 +504,129 @@ public final class HistoryStore {
         entries.filter { $0.folder == folder }.count
     }
 
+    // MARK: - Archive
+
+    /// True when the folder is archived (the case of the letters does not matter).
+    public func isFolderArchived(_ name: String) -> Bool {
+        guard let current = existingFolder(name) else { return false }
+        return archivedFolders.contains(current)
+    }
+
+    /// True when the entry is archived, or its folder is archived. The app hides archived entries until you select
+    /// View > Show Archived.
+    public func isArchived(_ entry: HistoryEntry) -> Bool {
+        HistoryTree.isArchived(entry, archivedFolders: Set(archivedFolders))
+    }
+
+    /// Archives the entries (true) or puts them back in the main list (false), in one change. Returns the changed
+    /// entries. An archived entry keeps its folder, its name and its bytes. Ids that do not exist are skipped.
+    /// The limit does not count archived entries, so an unarchive can delete the oldest uncategorized entries.
+    @discardableResult
+    public func setArchived(ids: [String], _ archived: Bool) throws -> [HistoryEntry] {
+        try withLock {
+            let wanted = Set(ids)
+            var changed: [HistoryEntry] = []
+            for i in entries.indices where wanted.contains(entries[i].id) && entries[i].isArchivedEntry != archived {
+                entries[i].archived = archived ? true : nil
+                changed.append(entries[i])
+            }
+            guard !changed.isEmpty else { return [] }
+            // An unarchive (also the Undo of Archive) never deletes the entries that it puts back.
+            if !archived { trimToLimit(keep: Set(changed.map(\.id))) }
+            try saveIndex()
+            return changed
+        }
+    }
+
+    /// The archive state of one entry before an unarchive, so that Undo can put it back.
+    public struct ArchiveState: Equatable {
+        public let id: String
+        public let folder: String?
+        public let archived: Bool?
+    }
+
+    /// What `unarchive(ids:)` changed.
+    public struct UnarchiveResult {
+        /// The entries now in the main list.
+        public var changed: [HistoryEntry] = []
+        /// The state of each changed entry before the unarchive, for `restoreArchiveState(_:)`.
+        public var previous: [ArchiveState] = []
+        /// The entries that were in an archived folder and are now in no folder (the uncategorized group), with the
+        /// archived folder that they came from.
+        public var movedToUncategorized: [(entry: HistoryEntry, from: String)] = []
+    }
+
+    /// Puts archived entries back in the main list, in one change:
+    /// - An entry that is archived itself, in an active folder or in no folder, stays where it is.
+    /// - An entry in an archived folder goes to no folder (the uncategorized group). The folder stays archived.
+    /// Entries that are not archived and ids that do not exist are skipped. The limit can delete the oldest
+    /// uncategorized entries, but not the entries that this call puts back.
+    @discardableResult
+    public func unarchive(ids: [String]) throws -> UnarchiveResult {
+        try withLock {
+            let wanted = Set(ids)
+            let archivedSet = Set(archivedFolders)
+            var result = UnarchiveResult()
+            for i in entries.indices where wanted.contains(entries[i].id) {
+                let e = entries[i]
+                let inArchivedFolder = e.folder.map(archivedSet.contains) ?? false
+                guard inArchivedFolder || e.isArchivedEntry else { continue }
+                result.previous.append(ArchiveState(id: e.id, folder: e.folder, archived: e.archived))
+                entries[i].archived = nil
+                if inArchivedFolder, let from = e.folder {
+                    entries[i].folder = nil
+                    result.movedToUncategorized.append((entries[i], from))
+                }
+                result.changed.append(entries[i])
+            }
+            guard !result.changed.isEmpty else { return result }
+            trimToLimit(keep: Set(result.changed.map(\.id)))
+            try saveIndex()
+            return result
+        }
+    }
+
+    /// Puts back the folder and the archive mark of entries (the Undo of `unarchive(ids:)`). A folder that does not
+    /// exist now is made again. Ids that do not exist are skipped. Returns the changed entries.
+    @discardableResult
+    public func restoreArchiveState(_ states: [ArchiveState]) throws -> [HistoryEntry] {
+        try withLock {
+            var changed: [HistoryEntry] = []
+            for state in states {
+                guard let i = entries.firstIndex(where: { $0.id == state.id }) else { continue }
+                entries[i].folder = try state.folder.map(makeFolderUnlocked)
+                entries[i].archived = state.archived == true ? true : nil
+                changed.append(entries[i])
+            }
+            guard !changed.isEmpty else { return [] }
+            try saveIndex()
+            return changed
+        }
+    }
+
+    /// Archives a folder (true) or puts it back in the main list (false), and returns its name. Its entries stay in it.
+    @discardableResult
+    public func setFolderArchived(_ name: String, _ archived: Bool) throws -> String {
+        try withLock {
+            guard let current = existingFolder(name) else { throw FolderError.notFound(name) }
+            if archived, !archivedFolders.contains(current) {
+                archivedFolders.append(current)
+                try saveArchivedFolders()
+            } else if !archived {
+                try unarchiveFolderUnlocked(current)
+            }
+            return current
+        }
+    }
+
+    /// Puts an archived folder back in the main list. Nothing happens for nil or a folder that is not archived.
+    /// Call it under the lock.
+    func unarchiveFolderUnlocked(_ name: String?) throws {
+        guard let name, archivedFolders.contains(name) else { return }
+        archivedFolders.removeAll { $0 == name }
+        try saveArchivedFolders()
+    }
+
     // MARK: - Read
 
     public func entry(id: String) -> HistoryEntry? {
@@ -487,10 +644,25 @@ public final class HistoryStore {
         case none
     }
 
-    /// The entries that match the folder, the class and the search text (name, automatic title or XML, any case).
-    public func query(scope: FolderScope = .any, cls: FMClass? = nil, search: String? = nil, limit: Int? = nil) -> [HistoryEntry] {
+    /// Which entries a query keeps by archive state.
+    public enum ArchiveScope: Equatable {
+        case all
+        case active
+        case archived
+    }
+
+    /// The entries that match the folder, the archive state, the class and the search text (name, automatic title
+    /// or XML, any case).
+    public func query(scope: FolderScope = .any, archive: ArchiveScope = .all, cls: FMClass? = nil, search: String? = nil,
+                      limit: Int? = nil) -> [HistoryEntry] {
         let text = (search ?? "").trimmingCharacters(in: .whitespaces)
+        let archivedSet = Set(archivedFolders)
         var result = entries.filter { e in
+            switch archive {
+            case .all: break
+            case .active: if HistoryTree.isArchived(e, archivedFolders: archivedSet) { return false }
+            case .archived: if !HistoryTree.isArchived(e, archivedFolders: archivedSet) { return false }
+            }
             switch scope {
             case .any: break
             case .folder(let f): if e.folder?.caseInsensitiveCompare(f) != .orderedSame { return false }
@@ -559,6 +731,21 @@ public final class HistoryStore {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .withoutEscapingSlashes]
         try encoder.encode(folders).write(to: foldersURL, options: .atomic)
+    }
+
+    /// Writes `archived-folders.json`. With no archived folder, the file goes, so that a history with no archive has
+    /// the same files as before.
+    func saveArchivedFolders() throws {
+        archivedFolders = Self.unique(archivedFolders.filter { folders.contains($0) })
+        if archivedFolders.isEmpty {
+            if FileManager.default.fileExists(atPath: archivedFoldersURL.path) {
+                try FileManager.default.removeItem(at: archivedFoldersURL)
+            }
+            return
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .withoutEscapingSlashes]
+        try encoder.encode(archivedFolders).write(to: archivedFoldersURL, options: .atomic)
     }
 
     static func unique(_ names: [String]) -> [String] {
