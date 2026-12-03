@@ -362,7 +362,7 @@ public final class HistoryStore {
             guard let i = entries.firstIndex(where: { $0.id == id }) else { return nil }
             entries[i].folder = try Self.cleanName(folder).map(makeFolderUnlocked)
             let entry = entries[i]
-            trimToLimit()
+            trimToLimit(keep: [entry.id])  // a move to no folder never deletes the moved entry
             try saveIndex()
             return entry
         }
@@ -380,7 +380,7 @@ public final class HistoryStore {
                 moved.append(entries[i])
             }
             guard !moved.isEmpty else { return [] }
-            trimToLimit()
+            trimToLimit(keep: Set(moved.map(\.id)))  // a move to no folder never deletes the moved entries
             try saveIndex()
             return moved
         }
@@ -531,7 +531,8 @@ public final class HistoryStore {
                 changed.append(entries[i])
             }
             guard !changed.isEmpty else { return [] }
-            if !archived { trimToLimit() }
+            // An unarchive (also the Undo of Archive) never deletes the entries that it puts back.
+            if !archived { trimToLimit(keep: Set(changed.map(\.id))) }
             try saveIndex()
             return changed
         }

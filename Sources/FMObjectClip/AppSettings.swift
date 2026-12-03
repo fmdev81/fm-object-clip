@@ -1,7 +1,7 @@
 import AppKit
 import FMClipCore
 
-/// The settings operations of the app. The Settings window (SettingsView) calls them.
+/// The settings operations of the app. The settings page (SettingsPage) calls them.
 /// Each change goes through the store: it locks the history, writes `settings.json` and applies a lower limit at once.
 extension AppModel {
     /// The label of the group of the entries in no folder, and of that item in the Move to Folder menus.
