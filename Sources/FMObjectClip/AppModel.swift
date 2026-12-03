@@ -687,12 +687,16 @@ final class AppModel: ObservableObject {
     func move(ids: [HistoryEntry.ID], to folder: String?) {
         guard let store, !ids.isEmpty else { return }
         let before = Set(store.folders)
+        var moved = false
         animated {
-            do { try store.move(ids: ids, to: folder) } catch { errorMessage = error.localizedDescription }
+            do {
+                try store.move(ids: ids, to: folder)
+                moved = true
+            } catch { errorMessage = error.localizedDescription }
             refresh()
             expandNewFolders(since: before)
         }
-        noteRecentFolder(store.existingFolder(folder ?? ""))
+        if moved { noteRecentFolder(store.existingFolder(folder ?? "")) }  // not after a failed move
         noteChange()
     }
 
@@ -984,14 +988,18 @@ final class AppModel: ObservableObject {
     func moveAndSelect(_ ids: [HistoryEntry.ID], to folder: String?) {
         guard let store, !ids.isEmpty else { return }
         let before = Set(store.folders)
+        var moved = false
         animated {
-            do { try store.move(ids: ids, to: folder) } catch { errorMessage = error.localizedDescription }
+            do {
+                try store.move(ids: ids, to: folder)
+                moved = true
+            } catch { errorMessage = error.localizedDescription }
             refresh()
             expandNewFolders(since: before)
             if let folder = store.existingFolder(folder ?? "") { expandedFolders.insert(folder) } else if folder == nil { noFolderExpanded = true }
             listSelection.selectAll(order: visibleIDs.filter { ids.contains($0) })
         }
-        noteRecentFolder(store.existingFolder(folder ?? ""))
+        if moved { noteRecentFolder(store.existingFolder(folder ?? "")) }  // not after a failed move
         noteChange()
     }
 
