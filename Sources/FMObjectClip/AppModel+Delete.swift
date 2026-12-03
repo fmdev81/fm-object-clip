@@ -6,8 +6,10 @@ import Foundation
 enum DeleteRequest: Equatable {
     /// One or more entries. `title` is the name of the entry when there is only one.
     case entries(ids: [HistoryEntry.ID], title: String)
-    /// A folder and the number of its entries. Its entries stay in the history, in no folder.
-    case folder(name: String, count: Int, archived: Bool)
+    /// A folder, the number of its entries, its archive mark, and the number of its entries that are archived on
+    /// their own (in an active folder). Its entries stay in the history, in no folder. Archived entries, and all the
+    /// entries of an archived folder, stay in the archive. The others move to the uncategorized group.
+    case folder(name: String, count: Int, archived: Bool, archivedEntries: Int)
 
     /// True when "Delete" is the default button (Return deletes): for entries, because Edit > Undo puts them back.
     /// For a folder, "Cancel" is the default button.
@@ -20,7 +22,7 @@ enum DeleteRequest: Equatable {
     var title: String {
         switch self {
         case .entries(let ids, let title): return ids.count == 1 ? "Delete “\(title)”?" : "Delete \(ids.count) entries?"
-        case .folder(let name, _, _): return "Delete the folder “\(name)”?"
+        case .folder(let name, _, _, _): return "Delete the folder “\(name)”?"
         }
     }
 
@@ -30,14 +32,21 @@ enum DeleteRequest: Equatable {
         case .entries(let ids, _):
             return ids.count == 1 ? "To put it back, select Edit > Undo (Cmd+Z)."
                 : "To put them back, select Edit > Undo (Cmd+Z)."
-        case .folder(_, let count, let archived):
+        case .folder(_, let count, let archived, let archivedEntries):
             let undo = "To put the folder back, select Edit > Undo (Cmd+Z)."
-            switch (count, archived) {
-            case (0, _): return "The folder is empty. " + undo
-            case (1, false): return "Its entry moves to \(uncategorized). " + undo
-            case (_, false): return "Its \(count) entries move to \(uncategorized). " + undo
-            case (1, true): return "Its entry stays in the archive, in no folder. " + undo
-            case (_, true): return "Its \(count) entries stay in the archive, in no folder. " + undo
+            let staying = archived ? count : min(archivedEntries, count)
+            let moving = count - staying
+            switch (moving, staying) {
+            case (0, 0): return "The folder is empty. " + undo
+            case (1, 0): return "Its entry moves to \(uncategorized). " + undo
+            case (_, 0): return "Its \(moving) entries move to \(uncategorized). " + undo
+            case (0, 1): return "Its entry stays in the archive, in no folder. " + undo
+            case (0, _): return "Its \(staying) entries stay in the archive, in no folder. " + undo
+            default:
+                let move = moving == 1 ? "1 entry moves to \(uncategorized)." : "\(moving) entries move to \(uncategorized)."
+                let stay = staying == 1 ? "1 archived entry stays in the archive, in no folder."
+                    : "\(staying) archived entries stay in the archive, in no folder."
+                return move + " " + stay + " " + undo
             }
         }
     }
@@ -56,7 +65,10 @@ extension AppModel {
     func requestDeleteFolder(_ name: String) {
         guard let store, let current = store.existingFolder(name) else { return }
         guard asksBeforeDelete else { return deleteFolder(current) }
-        deleteRequest = .folder(name: current, count: count(in: current), archived: isFolderArchived(current))
+        let archived = isFolderArchived(current)
+        let archivedEntries = archived ? 0 : store.entries.filter { $0.folder == current && $0.isArchivedEntry }.count
+        deleteRequest = .folder(name: current, count: count(in: current), archived: archived,
+                                archivedEntries: archivedEntries)
     }
 
     /// "Delete" in the dialog. With `dontAskAgain` (the check box), the next delete does not ask.
@@ -66,7 +78,7 @@ extension AppModel {
         if dontAskAgain { asksBeforeDelete = false }
         switch request {
         case .entries(let ids, _): delete(ids: ids)
-        case .folder(let name, _, _): deleteFolder(name)
+        case .folder(let name, _, _, _): deleteFolder(name)
         }
     }
 

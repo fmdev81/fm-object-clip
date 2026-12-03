@@ -44,7 +44,7 @@ final class DeleteFolderConfirmTests: XCTestCase {
     func testTheQuestionNamesTheFolderAndCountsItsEntries() {
         let model = makeModel()
         model.requestDeleteFolder("dr1")  // the case of the letters does not matter
-        XCTAssertEqual(model.deleteRequest, .folder(name: "DR1", count: 3, archived: false))
+        XCTAssertEqual(model.deleteRequest, .folder(name: "DR1", count: 3, archived: false, archivedEntries: 0))
         XCTAssertEqual(model.deleteRequest?.title, "Delete the folder “DR1”?")
         XCTAssertEqual(model.deleteRequest?.message(uncategorized: "Loose Items"),
                        "Its 3 entries move to Loose Items. To put the folder back, select Edit > Undo (Cmd+Z).")
@@ -53,12 +53,31 @@ final class DeleteFolderConfirmTests: XCTestCase {
         XCTAssertEqual(store.folders, ["First", "DR1", "Last"])
     }
 
+    func testTheQuestionCountsArchivedEntriesApart() throws {
+        let job = store.entries.first { $0.name == "Job 1" }!
+        try store.setArchived(ids: [job.id], true)
+        let model = makeModel()
+        model.requestDeleteFolder("DR1")
+        XCTAssertEqual(model.deleteRequest, .folder(name: "DR1", count: 3, archived: false, archivedEntries: 1))
+        XCTAssertEqual(model.deleteRequest?.message(uncategorized: "U"),
+                       "2 entries move to U. 1 archived entry stays in the archive, in no folder. To put the folder back, select Edit > Undo (Cmd+Z).")
+        grouped { model.confirmDelete() }
+        XCTAssertNil(store.entry(id: job.id)?.folder)
+        XCTAssertTrue(store.entry(id: job.id)!.isArchivedEntry)  // it stays in the archive
+    }
+
     func testMessagesForAnEmptyAndAnArchivedFolder() {
-        XCTAssertEqual(DeleteRequest.folder(name: "A", count: 0, archived: false).message(uncategorized: "U"),
+        XCTAssertEqual(DeleteRequest.folder(name: "A", count: 0, archived: false, archivedEntries: 0).message(uncategorized: "U"),
                        "The folder is empty. To put the folder back, select Edit > Undo (Cmd+Z).")
-        XCTAssertEqual(DeleteRequest.folder(name: "A", count: 1, archived: false).message(uncategorized: "U"),
+        XCTAssertEqual(DeleteRequest.folder(name: "A", count: 1, archived: false, archivedEntries: 0).message(uncategorized: "U"),
                        "Its entry moves to U. To put the folder back, select Edit > Undo (Cmd+Z).")
-        XCTAssertEqual(DeleteRequest.folder(name: "A", count: 2, archived: true).message(uncategorized: "U"),
+        XCTAssertEqual(DeleteRequest.folder(name: "A", count: 2, archived: true, archivedEntries: 0).message(uncategorized: "U"),
+                       "Its 2 entries stay in the archive, in no folder. To put the folder back, select Edit > Undo (Cmd+Z).")
+        XCTAssertEqual(DeleteRequest.folder(name: "A", count: 3, archived: false, archivedEntries: 1).message(uncategorized: "U"),
+                       "2 entries move to U. 1 archived entry stays in the archive, in no folder. To put the folder back, select Edit > Undo (Cmd+Z).")
+        XCTAssertEqual(DeleteRequest.folder(name: "A", count: 3, archived: false, archivedEntries: 2).message(uncategorized: "U"),
+                       "1 entry moves to U. 2 archived entries stay in the archive, in no folder. To put the folder back, select Edit > Undo (Cmd+Z).")
+        XCTAssertEqual(DeleteRequest.folder(name: "A", count: 2, archived: false, archivedEntries: 2).message(uncategorized: "U"),
                        "Its 2 entries stay in the archive, in no folder. To put the folder back, select Edit > Undo (Cmd+Z).")
         XCTAssertEqual(DeleteRequest.entries(ids: ["a", "b", "c"], title: "").title, "Delete 3 entries?")
         XCTAssertEqual(DeleteRequest.entries(ids: ["a"], title: "Job").title, "Delete “Job”?")
@@ -68,8 +87,8 @@ final class DeleteFolderConfirmTests: XCTestCase {
         // Entries: Delete is the default button (Undo puts them back). A folder: Cancel is the default button.
         XCTAssertTrue(DeleteRequest.entries(ids: ["a"], title: "Job").deleteIsDefault)
         XCTAssertTrue(DeleteRequest.entries(ids: ["a", "b"], title: "").deleteIsDefault)
-        XCTAssertFalse(DeleteRequest.folder(name: "A", count: 2, archived: false).deleteIsDefault)
-        XCTAssertFalse(DeleteRequest.folder(name: "A", count: 0, archived: true).deleteIsDefault)
+        XCTAssertFalse(DeleteRequest.folder(name: "A", count: 2, archived: false, archivedEntries: 0).deleteIsDefault)
+        XCTAssertFalse(DeleteRequest.folder(name: "A", count: 0, archived: true, archivedEntries: 0).deleteIsDefault)
     }
 
     func testDeleteFolderThenUndoPutsItBackAtItsPlace() throws {
@@ -95,7 +114,7 @@ final class DeleteFolderConfirmTests: XCTestCase {
         let one = store.entries.first { $0.name == "Job 1" }!
         model.refresh()
         model.requestDeleteFolder("DR1")
-        XCTAssertEqual(model.deleteRequest, .folder(name: "DR1", count: 3, archived: true))
+        XCTAssertEqual(model.deleteRequest, .folder(name: "DR1", count: 3, archived: true, archivedEntries: 0))
         grouped { model.confirmDelete() }
         XCTAssertTrue(store.entries.filter { $0.name?.hasPrefix("Job") == true }.allSatisfy(\.isArchivedEntry))
 
