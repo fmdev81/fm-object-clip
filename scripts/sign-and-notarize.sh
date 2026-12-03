@@ -24,10 +24,21 @@ else
   # Inner code first, then the bundle. Hardened runtime (--options runtime) and a secure timestamp are what
   # the notary service requires. The app needs no entitlements: the pasteboard and file access are not
   # limited by the hardened runtime.
-  codesign --force --options runtime --timestamp --sign "$identity" \
-    --identifier com.solutionscay.fm-object-clip.cli "$app/Contents/MacOS/fm-object-clip-cli"
-  codesign --force --options runtime --timestamp --sign "$identity" "$app/Contents/MacOS/FMObjectClip"
-  codesign --force --options runtime --timestamp --sign "$identity" "$app"
+  sign() { codesign --force --options runtime --timestamp --sign "$identity" "$@"; }
+  # Sparkle.framework, in the order of Sparkle's documentation (sparkle-project.org/documentation/sandboxing):
+  # the XPC services, Autoupdate, Updater.app, then the framework. No --deep: the Downloader service keeps
+  # its own entitlements.
+  framework="$app/Contents/Frameworks/Sparkle.framework"
+  if [ -d "$framework" ]; then
+    sign "$framework/Versions/B/XPCServices/Installer.xpc"
+    sign --preserve-metadata=entitlements "$framework/Versions/B/XPCServices/Downloader.xpc"
+    sign "$framework/Versions/B/Autoupdate"
+    sign "$framework/Versions/B/Updater.app"
+    sign "$framework"
+  fi
+  sign --identifier com.solutionscay.fm-object-clip.cli "$app/Contents/MacOS/fm-object-clip-cli"
+  sign "$app/Contents/MacOS/FMObjectClip"
+  sign "$app"
   # The copy in build/bin/ gets the same signed binary.
   cp "$app/Contents/MacOS/fm-object-clip-cli" build/bin/fm-object-clip-cli
 fi

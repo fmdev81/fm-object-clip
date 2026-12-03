@@ -130,6 +130,50 @@ private struct GeneralSettings: View {
         } header: {
             Text("Appearance")
         }
+
+        UpdateSettings()
+    }
+}
+
+/// The version and the updates: the state, Check for Updates… and the automatic check.
+private struct UpdateSettings: View {
+    @EnvironmentObject var updater: AppUpdater
+
+    var body: some View {
+        SwiftUI.Section {
+            LabeledContent("Version") {
+                HStack(spacing: 8) {
+                    Text(updater.version).textSelection(.enabled)
+                    Button("Check for Updates…") { updater.checkForUpdates() }
+                        .disabled(updater.off != nil || !updater.canCheck)
+                }
+            }
+            if let version = updater.available {
+                LabeledContent("Update") {
+                    HStack(spacing: 8) {
+                        Text("\(version) is ready to install")
+                        Button("Install Update…") { updater.checkForUpdates() }
+                    }
+                }
+            }
+            if updater.off == nil {
+                Toggle("Check for updates automatically", isOn: Binding(get: { updater.automaticallyChecks },
+                                                                         set: { updater.automaticallyChecks = $0 }))
+            }
+        } header: {
+            Text("Updates")
+        } footer: {
+            Note(footer)
+        }
+    }
+
+    private var footer: String {
+        if let off = updater.off { return "Updates are off. \(off)" }
+        var text = "The app checks for a new version at launch and once a day. It installs an update only when you click Install Update, then it relaunches."
+        if let date = updater.lastCheck {
+            text += " Last check: \(date.formatted(date: .abbreviated, time: .shortened))."
+        }
+        return text
     }
 }
 

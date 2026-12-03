@@ -6,14 +6,16 @@ import SwiftUI
 struct FMObjectClipApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var model = AppModel()
+    @StateObject private var updater = AppUpdater()
 
     var body: some Scene {
         Window("fm-object-clip", id: "main") {
             ContentView()
                 .environmentObject(model)
+                .environmentObject(updater)
                 .frame(minWidth: 760, minHeight: 440)
         }
-        .commands { ClipCommands(model: model) }
+        .commands { ClipCommands(model: model, updater: updater) }
     }
 }
 
@@ -46,14 +48,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-/// The menu bar: File, Edit (standard), View (filter by type), Window (standard) and Help.
+/// The menu bar: the app menu (About, Check for Updates…, Settings…), File, Edit (standard), View (filter by type), Window (standard) and Help.
 struct ClipCommands: Commands {
     @ObservedObject var model: AppModel
+    @ObservedObject var updater: AppUpdater
     @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
         CommandGroup(replacing: .appInfo) {
             Button("About fm-object-clip") { model.showAbout() }
+            Button("Check for Updates…") { updater.checkForUpdates() }
+                .disabled(!updater.canCheck)
         }
         // Settings is a page of the main window, not a separate window.
         CommandGroup(replacing: .appSettings) {
