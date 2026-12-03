@@ -10,11 +10,13 @@ fm-object-clip-cli: read and manage the fm-object-clip history of FileMaker obje
 Usage: fm-object-clip-cli [--history DIR] [--json] COMMAND [ARGS]
 
 Read commands:
-  list [--folder NAME | --no-folder] [--class C] [--search TEXT] [--limit N]
-                              the entries, newest first
+  list [--folder NAME | --no-folder] [--active | --archived] [--class C] [--search TEXT] [--limit N]
+                              the entries, newest first; --active: not archived, --archived: archived
+                              (the entry or its folder); with neither, all the entries
   show ID                     the data of one entry
   xml ID                      the stored XML bytes of the entry, to stdout
-  folders                     the folders and the number of entries in each
+  folders                     the folders, the number of entries in each, and "archived" for an
+                              archived folder
   info                        the FileMaker objects on the clipboard now
 
 Write commands:
@@ -28,10 +30,16 @@ Write commands:
   move ID FOLDER              move the entry to the folder (made if necessary)
   move ID --no-folder         take the entry out of its folder
   delete ID [ID ...]          delete the entries (all the IDs must exist, else nothing is deleted)
+  archive ID [ID ...]         archive the entries: the app hides them until View > Show Archived;
+                              the limit does not count them (all the IDs must exist)
+  unarchive ID [ID ...]       put the entries back in the main list; an entry in an archived folder
+                              moves to the uncategorized group (the folder stays archived)
   folder new NAME             make a folder
   folder rename OLD NEW       rename a folder; its entries go with it
   folder delete NAME          delete a folder; its entries go to the uncategorized group
   folder move NAME POSITION   move a folder to a position in the list (1 is the first); its entries stay in it
+  folder archive NAME         archive a folder with all its entries
+  folder unarchive NAME       put an archived folder back in the main list
 
 Settings (settings.json in the history folder, shared with the app):
   settings                    show the settings
@@ -91,7 +99,8 @@ struct Arguments {
     var flags: Set<String> = []
 
     static let valueOptions: Set<String> = ["--history", "--folder", "--class", "--search", "--limit", "--name"]
-    static let flagOptions: Set<String> = ["--json", "--no-folder", "--help", "-h", "--force", "--replace"]
+    static let flagOptions: Set<String> = ["--json", "--no-folder", "--help", "-h", "--force", "--replace", "--active",
+                                           "--archived"]
 
     init(_ raw: [String]) throws {
         var i = 0
@@ -147,11 +156,17 @@ func entryJSON(_ e: HistoryEntry, _ store: HistoryStore) -> [String: Any] {
         "bytes": size,
         "file": url.path,
         "canonical": store.canonicalKey(for: e) as Any? ?? NSNull(),
+        "archived": store.isArchived(e),
     ]
 }
 
 func folderJSON(_ name: String, _ store: HistoryStore) -> [String: Any] {
-    ["name": name, "count": store.count(in: name)]
+    ["name": name, "count": store.count(in: name), "archived": store.isFolderArchived(name)]
+}
+
+/// One line for a folder: the name, the number of entries, and "archived" for an archived folder.
+func folderLine(_ name: String, _ store: HistoryStore) -> String {
+    "\(name)\t\(store.count(in: name))" + (store.isFolderArchived(name) ? "\tarchived" : "")
 }
 
 func printJSON(_ value: Any, pretty: Bool = true) {
@@ -164,8 +179,10 @@ func printJSON(_ value: Any, pretty: Bool = true) {
 
 /// One line for each entry: tab-separated fields. Tabs and line breaks in a field become spaces, so that each entry
 /// stays on one line.
-func line(_ e: HistoryEntry) -> String {
-    [e.id, e.cls.rawValue, e.time, e.folder ?? "-", e.displayTitle].map(oneLine).joined(separator: "\t")
+func line(_ e: HistoryEntry, _ store: HistoryStore? = nil) -> String {
+    var fields = [e.id, e.cls.rawValue, e.time, e.folder ?? "-", e.displayTitle].map(oneLine)
+    if let store, store.isArchived(e) { fields.append("archived") }
+    return fields.joined(separator: "\t")
 }
 
 func oneLine(_ s: String) -> String {
@@ -206,10 +223,15 @@ func run(_ args: Arguments) throws {
     }
     switch p[0] {
     case "list":
-        try need(args, 1, "list [--folder NAME | --no-folder] [--class C] [--search TEXT] [--limit N]")
+        try need(args, 1, "list [--folder NAME | --no-folder] [--active | --archived] [--class C] [--search TEXT] [--limit N]")
         if args.values["--folder"] != nil && args.flags.contains("--no-folder") {
             throw fail(.usage, "give --folder or --no-folder, not both")
         }
+        if args.flags.contains("--active") && args.flags.contains("--archived") {
+            throw fail(.usage, "give --active or --archived, not both")
+        }
+        let archive: HistoryStore.ArchiveScope = args.flags.contains("--active") ? .active
+            : args.flags.contains("--archived") ? .archived : .all
         var limit: Int?
         if let raw = args.values["--limit"] {
             guard let n = Int(raw), n >= 0 else { throw fail(.usage, "--limit needs a number of 0 or more") }
@@ -223,9 +245,9 @@ func run(_ args: Arguments) throws {
         } else if args.flags.contains("--no-folder") {
             scope = .none
         }
-        let result = store.query(scope: scope, cls: try parseClass(args.values["--class"]),
+        let result = store.query(scope: scope, archive: archive, cls: try parseClass(args.values["--class"]),
                                  search: args.values["--search"], limit: limit)
-        if args.json { printJSON(result.map { entryJSON($0, store) }) } else { result.forEach { print(line($0)) } }
+        if args.json { printJSON(result.map { entryJSON($0, store) }) } else { result.forEach { print(line($0, store)) } }
 
     case "show":
         try need(args, 2, "show ID")
@@ -251,7 +273,7 @@ func run(_ args: Arguments) throws {
         try need(args, 1, "folders")
         let store = try openStore(args)
         if args.json { printJSON(store.folders.map { folderJSON($0, store) }) } else {
-            store.folders.forEach { print("\($0)\t\(store.count(in: $0))") }
+            store.folders.forEach { print(folderLine($0, store)) }
         }
 
     case "info":
@@ -312,8 +334,39 @@ func run(_ args: Arguments) throws {
         let gone = try store.delete(ids: ids)
         if args.json { printJSON(before) } else { gone.forEach { print("deleted\t\(line($0))") } }
 
+    case "archive", "unarchive":
+        guard p.count >= 2 else { throw fail(.usage, "usage: fm-object-clip-cli \(p[0]) ID [ID ...]") }
+        let store = try openStore(args)
+        let ids = Array(p.dropFirst())
+        let missing = ids.filter { store.entry(id: $0) == nil }
+        guard missing.isEmpty else { throw fail(.notFound, "no entry with the id \(missing.joined(separator: ", ")); nothing changed") }
+        // An entry in an archived folder moves to the uncategorized group: say from which folder.
+        var movedFrom: [String: String] = [:]
+        if p[0] == "archive" {
+            try store.setArchived(ids: ids, true)
+        } else {
+            for m in try store.unarchive(ids: ids).movedToUncategorized { movedFrom[m.entry.id] = m.from }
+        }
+        let result = ids.compactMap { store.entry(id: $0) }
+        let label = store.settings.displayName
+        if args.json {
+            printJSON(result.map { e -> [String: Any] in
+                var j = entryJSON(e, store)
+                if let from = movedFrom[e.id] { j["movedFrom"] = from }
+                return j
+            })
+        } else {
+            for e in result {
+                if let from = movedFrom[e.id] {
+                    print(line(e, store) + "\tmoved to \(oneLine(label)) (the folder \(oneLine(from)) stays archived)")
+                } else {
+                    print(line(e, store))
+                }
+            }
+        }
+
     case "folder":
-        guard p.count >= 2 else { throw fail(.usage, "usage: fm-object-clip-cli folder new NAME | rename OLD NEW | delete NAME | move NAME POSITION") }
+        guard p.count >= 2 else { throw fail(.usage, "usage: fm-object-clip-cli folder new NAME | rename OLD NEW | delete NAME | move NAME POSITION | archive NAME | unarchive NAME") }
         let store = try openStore(args)
         do {
             switch p[1] {
@@ -343,10 +396,14 @@ func run(_ args: Arguments) throws {
                 guard let position = Int(p[3]), position >= 1 else { throw fail(.usage, "POSITION needs a number of 1 or more") }
                 let order = try store.moveFolder(p[2], to: position - 1)
                 if args.json { printJSON(order.map { folderJSON($0, store) }) } else {
-                    order.forEach { print("\($0)\t\(store.count(in: $0))") }
+                    order.forEach { print(folderLine($0, store)) }
                 }
+            case "archive", "unarchive":
+                try need(args, 3, "folder \(p[1]) NAME")
+                let name = try store.setFolderArchived(p[2], p[1] == "archive")
+                if args.json { printJSON(folderJSON(name, store)) } else { print(folderLine(name, store)) }
             default:
-                throw fail(.usage, "unknown folder command \(p[1]); use new, rename, delete or move")
+                throw fail(.usage, "unknown folder command \(p[1]); use new, rename, delete, move, archive or unarchive")
             }
         } catch let error as HistoryStore.FolderError {
             switch error {

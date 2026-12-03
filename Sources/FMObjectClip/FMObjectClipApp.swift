@@ -14,10 +14,6 @@ struct FMObjectClipApp: App {
                 .frame(minWidth: 760, minHeight: 440)
         }
         .commands { ClipCommands(model: model) }
-        Settings {
-            SettingsView()
-                .environmentObject(model)
-        }
     }
 }
 
@@ -59,6 +55,14 @@ struct ClipCommands: Commands {
         CommandGroup(replacing: .appInfo) {
             Button("About fm-object-clip") { model.showAbout() }
         }
+        // Settings is a page of the main window, not a separate window.
+        CommandGroup(replacing: .appSettings) {
+            Button("Settings…") {
+                openWindow(id: "main")
+                model.showSettings()
+            }
+            .keyboardShortcut(",")
+        }
         CommandGroup(replacing: .newItem) {
             Button("Copy Entry", action: model.copySelected)
                 .keyboardShortcut("c")
@@ -71,8 +75,8 @@ struct ClipCommands: Commands {
             Menu("Move to Folder") {
                 Button(model.uncategorizedName) { model.moveSelected(to: nil) }
                     .disabled(model.selectedEntries.allSatisfy { $0.folder == nil })
-                if !model.folders.isEmpty { Divider() }
-                ForEach(model.folders, id: \.self) { folder in
+                if !model.moveTargets.isEmpty { Divider() }
+                ForEach(model.moveTargets, id: \.self) { folder in
                     Button(folder) { model.moveSelected(to: folder) }
                         .disabled(model.selectedEntries.allSatisfy { $0.folder == folder })
                 }
@@ -83,6 +87,9 @@ struct ClipCommands: Commands {
             Button("Save As…", action: model.saveSelected)
                 .keyboardShortcut("s", modifiers: [.command, .shift])
                 .disabled(model.selected == nil)
+            Button(model.archiveMenuTitle, action: model.archiveSelected)
+                .keyboardShortcut("a", modifiers: [.command, .control])
+                .disabled(!model.canArchiveSelection)
             Button(model.deleteMenuTitle, action: model.deleteSelected)
                 .keyboardShortcut(.delete, modifiers: .command)
                 .disabled(!model.canDeleteSelection)
@@ -91,6 +98,10 @@ struct ClipCommands: Commands {
                 .keyboardShortcut("n", modifiers: [.command, .shift])
             Button("Rename Folder…") { if let f = model.selectedFolder { model.startRenameFolder(f) } }
                 .disabled(model.selectedFolder == nil)
+            Button(model.selectedFolder.map(model.isFolderArchived) == true ? "Unarchive Folder" : "Archive Folder") {
+                if let f = model.selectedFolder { model.setFolderArchived(f, !model.isFolderArchived(f)) }
+            }
+            .disabled(model.selectedFolder == nil)
             Button("Delete Folder") { if let f = model.selectedFolder { model.deleteFolder(f) } }
                 .disabled(model.selectedFolder == nil)
             Button("Move Folder Up") { model.moveSelectedFolder(by: -1) }
@@ -99,8 +110,6 @@ struct ClipCommands: Commands {
                 .disabled(!model.canMoveSelectedFolder(by: 1))
             Divider()
             BackupMenuItems(model: model)
-            Divider()
-            SettingsMenuButton()
             Divider()
             Button("Close Window") { NSApp.keyWindow?.performClose(nil) }
                 .keyboardShortcut("w")
@@ -114,6 +123,8 @@ struct ClipCommands: Commands {
             Divider()
             Toggle("Show XML", isOn: $model.showXML)
                 .keyboardShortcut("x", modifiers: [.command, .option])
+            Toggle("Show Archived", isOn: $model.showArchived)
+                .keyboardShortcut("a", modifiers: [.command, .shift])
             Divider()
         }
         CommandGroup(before: .windowArrangement) {

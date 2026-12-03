@@ -12,24 +12,18 @@ struct ContentView: View {
     static let listWidth: CGFloat = 340
 
     var body: some View {
-        HStack(spacing: 0) {
-            list
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    if let folder = model.historyOverride { HistoryOverrideNote(folder: folder) }
-                }
-                .background(ListKeyResponder(model: model))
-                .frame(width: Self.listWidth)
-                .frame(maxHeight: .infinity)
-                .background(SidebarBackground())
-            Divider().opacity(0.4)
-            detail
-                .frame(minWidth: 400, maxWidth: .infinity, maxHeight: .infinity)
+        Group {
+            switch model.page {
+            case .history: history
+            case .settings: SettingsPage()
+            }
         }
         .background(HiddenWindowTitle())
         .modifier(NoToolbarTitle())
         .onAppear {
             AppDelegate.openMainWindow = { [openWindow] in openWindow(id: "main") }
-            model.undoManager = undoManager
+            // The environment can give nil here. ListKeyView sets the undo manager of the window when it joins it.
+            if let undoManager { model.undoManager = undoManager }
             // At launch the list has the keyboard focus, not the search field.
             DispatchQueue.main.async { model.focusList() }
             installKeyMonitor()
@@ -39,17 +33,6 @@ struct ContentView: View {
             keyMonitor = nil
             if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
             mouseMonitor = nil
-        }
-        .searchable(text: $model.search, placement: .toolbar, prompt: "Search")
-        .toolbar {
-            ToolbarItem(placement: .navigation) {
-                Picker("Class", selection: $model.filter) {
-                    Text("All").tag(FMClass?.none)
-                    ForEach(FMClass.allCases, id: \.self) { Text($0.label).tag(FMClass?.some($0)) }
-                }
-                .pickerStyle(.segmented)
-                .help("Filter by class")
-            }
         }
         .alert(model.prompt?.title ?? "", isPresented: Binding(get: { model.prompt != nil }, set: { if !$0 { model.prompt = nil } })) {
             TextField("Name", text: $model.promptText)
@@ -63,6 +46,57 @@ struct ContentView: View {
             Button("OK") { model.errorMessage = nil }
         } message: {
             Text(model.errorMessage ?? "")
+        }
+    }
+
+    /// The history page: the list on the left, the detail pane on the right, and the filter, archive and search
+    /// controls in the toolbar.
+    private var history: some View {
+        HStack(spacing: 0) {
+            list
+                .overlay(alignment: .bottom) {
+                    // A short note about the last action, for example "Moved to Uncategorized" after an unarchive.
+                    if let notice = model.notice {
+                        NoticeView(text: notice)
+                            .padding(.bottom, 14)
+                            .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    }
+                }
+                .animation(.easeOut(duration: 0.2), value: model.notice)
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if model.showArchived { ArchiveBanner() }
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if let folder = model.historyOverride { HistoryOverrideNote(folder: folder) }
+                }
+                .background(ListKeyResponder(model: model))
+                .frame(width: Self.listWidth)
+                .frame(maxHeight: .infinity)
+                .background(SidebarBackground())
+            Divider().opacity(0.4)
+            detail
+                .frame(minWidth: 400, maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .searchable(text: $model.search, placement: .toolbar, prompt: model.showArchived ? "Search Archive" : "Search")
+        .toolbar {
+            ToolbarItem(placement: .navigation) {
+                Picker("Class", selection: $model.filter) {
+                    Text("All").tag(FMClass?.none)
+                    ForEach(FMClass.allCases, id: \.self) { Text($0.label).tag(FMClass?.some($0)) }
+                }
+                .pickerStyle(.segmented)
+                .help("Filter by class")
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Toggle(isOn: $model.showArchived) {
+                    Label("Show Archived", systemImage: model.showArchived ? "archivebox.fill" : "archivebox")
+                }
+                .help(model.showArchived ? "Show the active folders and entries" : "Show the archived folders and entries")
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Button(action: model.showSettings) { Label("Settings", systemImage: "gearshape") }
+                    .help("Settings (Cmd+,)")
+            }
         }
     }
 
@@ -97,7 +131,9 @@ struct ContentView: View {
             }
             .overlay {
                 if model.rows.isEmpty {
-                    Text(model.entries.isEmpty && model.folders.isEmpty
+                    Text(model.showArchived
+                         ? (model.isFiltering ? "No archived entries match." : "No archived folders or entries.\nTo archive, right-click a folder or an entry.")
+                         : model.entries.isEmpty && model.folders.isEmpty
                          ? "No FileMaker objects yet.\nCopy scripts, tables, fields or layout objects in FileMaker Pro."
                          : "No entries match.")
                         .multilineTextAlignment(.center)
@@ -127,11 +163,15 @@ struct ContentView: View {
             // The Finder rule: if the row is in the selection, each item acts on all the selected entries.
             .contextMenu {
                 let many = model.contextActsOnMany(entry.id)
-                Button("Copy") { model.contextCopy(entry.id) }.disabled(many)
+                Button("Copy \(entry.cls.objectName)") { model.contextCopy(entry.id) }.disabled(many)
+                Button("Copy Name") { model.contextCopyName(entry.id) }.disabled(many)
+                Divider()
                 Button("Rename…") { model.contextRename(entry.id) }.disabled(many)
                 MoveToFolderMenu(entry: entry)
                 Button("Save As…") { model.contextSave(entry.id) }.disabled(many)
                 Divider()
+                Button(model.contextArchiveTitle(for: entry.id)) { model.contextArchive(entry.id) }
+                    .disabled(!model.contextCanArchive(entry.id))
                 Button(model.contextDeleteTitle(for: entry.id)) { model.contextDelete(entry.id) }
             }
     }
@@ -163,6 +203,11 @@ struct ContentView: View {
             // Not in a dialog, a panel (alert, Save As) or a sheet, and not while the Rename dialog is open.
             guard let window = event.window, window.isKeyWindow, !(window is NSPanel), window.sheetParent == nil,
                   window.attachedSheet == nil, model.prompt == nil else { return event }
+            // The settings page: Escape goes back to the list. The other keys go to the controls of the page.
+            guard model.page == .history else {
+                if event.keyCode == 53 { model.showHistory(); return nil }
+                return event
+            }
             let text = window.firstResponder as? NSTextView
             if let text, !text.isFieldEditor { return event }  // the XML view
             let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
@@ -209,10 +254,20 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 10) {
                     TypeBadge(cls: entry.cls)
+                    CopyNameButton(entry: entry)
+                        .padding(.trailing, -4)
                     Text(entry.displayTitle).font(.headline).lineLimit(1)
                         .onTapGesture(count: 2, perform: model.startRename)
                         .help("Double-click to rename")
                     Spacer()
+                    if model.isArchived(entry) {
+                        Label("Archived", systemImage: "archivebox")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .fixedSize()
+                            .help(entry.isArchivedEntry ? "This entry is archived." : "The folder of this entry is archived.")
+                    }
                     Text(Self.displayTime(entry.time)).font(.callout).foregroundStyle(.secondary).lineLimit(1)
                     Toggle("Show XML", isOn: $model.showXML).toggleStyle(.switch).controlSize(.small)
                 }
@@ -332,6 +387,14 @@ struct GroupRow: View {
     @State private var dropActive = false
     @State private var line: VerticalEdge?
 
+    private var archived: Bool { folder.map(model.isFolderArchived) ?? false }
+
+    private var folderIcon: String {
+        guard folder != nil else { return model.showArchived ? "archivebox" : "tray" }
+        if archived { return expanded ? "archivebox.fill" : "archivebox" }
+        return expanded ? "folder.fill" : "folder"
+    }
+
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "chevron.right")
@@ -339,7 +402,7 @@ struct GroupRow: View {
                 .foregroundStyle(.tertiary)
                 .rotationEffect(.degrees(expanded ? 90 : 0))
                 .frame(width: 12)
-            Image(systemName: folder == nil ? "tray" : (expanded ? "folder.fill" : "folder"))
+            Image(systemName: folderIcon)
                 .foregroundStyle(folder == nil ? Color.secondary : Color.accentColor.opacity(0.85))
                 .frame(width: 18)
             Text(folder ?? model.uncategorizedName)
@@ -382,12 +445,11 @@ struct GroupRow: View {
         .contextMenu {
             if let folder {
                 Button("Rename Folder…") { model.startRenameFolder(folder) }
+                Button(archived ? "Unarchive Folder" : "Archive Folder") { model.setFolderArchived(folder, !archived) }
                 Button("Delete Folder") { model.deleteFolder(folder) }
                 Divider()
-                let index = model.folders.firstIndex(of: folder) ?? 0
-                Button("Move Folder Up") { model.moveFolder(folder, to: index - 1) }.disabled(index == 0)
-                Button("Move Folder Down") { model.moveFolder(folder, to: index + 1) }
-                    .disabled(index >= model.folders.count - 1)
+                Button("Move Folder Up") { model.moveFolder(folder, by: -1) }.disabled(!model.canMoveFolder(folder, by: -1))
+                Button("Move Folder Down") { model.moveFolder(folder, by: 1) }.disabled(!model.canMoveFolder(folder, by: 1))
                 Divider()
             }
             Button("New Folder…") { model.startNewFolder() }
@@ -410,14 +472,73 @@ struct MoveToFolderMenu: View {
         Menu("Move to Folder") {
             Button(model.uncategorizedName) { model.contextMove(entry.id, to: nil) }
                 .disabled(targets.allSatisfy { $0.folder == nil })
-            if !model.folders.isEmpty { Divider() }
-            ForEach(model.folders, id: \.self) { folder in
+            if !model.moveTargets.isEmpty { Divider() }
+            ForEach(model.moveTargets, id: \.self) { folder in
                 Button(folder) { model.contextMove(entry.id, to: folder) }
                     .disabled(targets.allSatisfy { $0.folder == folder })
             }
             Divider()
             Button("New Folder…") { model.contextNewFolder(entry.id) }
         }
+    }
+}
+
+/// The copy icon to the left of the name in the detail pane: puts the name on the clipboard as plain text.
+/// For about one second it shows a green check mark.
+struct CopyNameButton: View {
+    @EnvironmentObject var model: AppModel
+    let entry: HistoryEntry
+
+    var body: some View {
+        let done = model.nameCopiedID == entry.id
+        Button { model.copyName(entry) } label: {
+            Image(systemName: done ? "checkmark.circle.fill" : "doc.on.doc")
+                .foregroundStyle(done ? Color.green : Color.secondary)
+                .frame(width: 16, height: 16)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .help("Copy Name")
+        .accessibilityLabel("Copy Name")
+        .animation(.easeOut(duration: 0.15), value: done)
+    }
+}
+
+/// The bar at the top of the list in the archive view, so that the archive view is not mistaken for the main list.
+struct ArchiveBanner: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "archivebox.fill")
+            Text("Archive").font(.callout.weight(.semibold))
+            Spacer(minLength: 0)
+            Button("Done") { model.showArchived = false }
+                .controlSize(.small)
+                .help("Show the active folders and entries")
+        }
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(.bar)
+        .overlay(Divider().opacity(0.5), alignment: .bottom)
+    }
+}
+
+/// A short note at the bottom of the window, for example "Moved to Uncategorized" after an unarchive.
+struct NoticeView: View {
+    let text: String
+
+    var body: some View {
+        Label(text, systemImage: "tray.and.arrow.down")
+            .font(.callout.weight(.medium))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(.regularMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(.separator.opacity(0.6)))
+            .shadow(color: .black.opacity(0.15), radius: 8, y: 2)
+            .allowsHitTesting(false)
+            .accessibilityAddTraits(.updatesFrequently)
     }
 }
 
@@ -463,6 +584,13 @@ final class ListKeyView: NSView, NSMenuItemValidation {
     weak var model: AppModel?
 
     override var acceptsFirstResponder: Bool { true }
+
+    /// Edit > Undo uses the undo manager of the window. `@Environment(\.undoManager)` can be nil when the window
+    /// appears, and then Delete, Move and Archive had no Undo: give the model the undo manager of the window.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let undo = window?.undoManager { model?.undoManager = undo }
+    }
 
     override func selectAll(_ sender: Any?) {
         model?.selectAll()
