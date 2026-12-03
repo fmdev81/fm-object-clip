@@ -130,6 +130,15 @@ private struct GeneralSettings: View {
         } header: {
             Text("Appearance")
         }
+
+        SwiftUI.Section {
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle("Ask before delete", isOn: $model.asksBeforeDelete)
+                Note("Delete of entries or of a folder asks first. \"Don’t ask again\" in the question turns this off. Edit > Undo (Cmd+Z) puts deleted items back.")
+            }
+        } header: {
+            Text("Delete")
+        }
     }
 }
 

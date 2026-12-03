@@ -542,6 +542,12 @@ public final class HistoryStore {
         public let id: String
         public let folder: String?
         public let archived: Bool?
+
+        public init(id: String, folder: String?, archived: Bool?) {
+            self.id = id
+            self.folder = folder
+            self.archived = archived
+        }
     }
 
     /// What `unarchive(ids:)` changed.
