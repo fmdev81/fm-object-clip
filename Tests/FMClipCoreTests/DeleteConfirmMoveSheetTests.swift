@@ -148,8 +148,7 @@ final class DeleteFolderConfirmTests: XCTestCase {
     }
 
     func testFolderDeleteKeepsItsNewerEntriesAndTheOldestOthersGo() throws {
-        let s = try HistoryStore(folder: folder.appendingPathComponent("newer"))
-        try s.updateSettings { $0.uncategorizedLimit = 5 }
+        let s = try HistoryStore(folder: folder.appendingPathComponent("newer"), limit: 5)
         let start = Date(timeIntervalSince1970: 1_800_000_000)
         for i in 1...5 {
             try s.add(Data("<fmxmlsnippet><Step name=\"Old \(i)\"/></fmxmlsnippet>".utf8), cls: .XMSS, name: "Old \(i)",
