@@ -64,6 +64,14 @@ final class DeleteFolderConfirmTests: XCTestCase {
         XCTAssertEqual(DeleteRequest.entries(ids: ["a"], title: "Job").title, "Delete “Job”?")
     }
 
+    func testReturnDeletesEntriesAndCancelsAFolderDelete() {
+        // Entries: Delete is the default button (Undo puts them back). A folder: Cancel is the default button.
+        XCTAssertTrue(DeleteRequest.entries(ids: ["a"], title: "Job").deleteIsDefault)
+        XCTAssertTrue(DeleteRequest.entries(ids: ["a", "b"], title: "").deleteIsDefault)
+        XCTAssertFalse(DeleteRequest.folder(name: "A", count: 2, archived: false).deleteIsDefault)
+        XCTAssertFalse(DeleteRequest.folder(name: "A", count: 0, archived: true).deleteIsDefault)
+    }
+
     func testDeleteFolderThenUndoPutsItBackAtItsPlace() throws {
         let model = makeModel()
         model.requestDeleteFolder("DR1")

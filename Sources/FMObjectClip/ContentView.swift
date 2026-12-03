@@ -232,7 +232,8 @@ struct ContentView: View {
         guard keyMonitor == nil else { return }
         let model = model
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            // The delete question: Return is on Cancel (the default button), so Escape needs this to cancel.
+            // The delete question: Escape always cancels. For a folder, Return is on Cancel (the default button),
+            // so Cancel has no Escape key of its own.
             if event.keyCode == 53, model.deleteRequest != nil {
                 model.cancelDelete()
                 return nil

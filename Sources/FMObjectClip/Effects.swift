@@ -1,8 +1,12 @@
 import FMClipCore
 import SwiftUI
 
-/// The question before a delete (`AppModel.deleteRequest`): a standard confirmation dialog with "Delete"
-/// (destructive) and "Cancel". Cancel is the default button, so Return does not delete. Escape cancels too.
+/// The question before a delete (`AppModel.deleteRequest`): a standard confirmation dialog with "Delete" and
+/// "Cancel". Escape always cancels.
+/// - Entries: "Delete" is the default button, so Return deletes. Edit > Undo puts the entries back.
+/// - A folder: "Cancel" is the default button, so Return does not delete. "Delete" is destructive (red).
+/// The default Delete button has no destructive role: on macOS 26 a destructive button can not be the default
+/// button, and then Return did nothing (the old bug "delete does not work after Cmd+A").
 /// On macOS 14 and later the dialog has the standard "Don’t ask again" check box. The Settings page has the same
 /// switch (General > Ask before delete).
 struct DeleteConfirmation: ViewModifier {
@@ -16,12 +20,18 @@ struct DeleteConfirmation: ViewModifier {
             isPresented: Binding(get: { model.deleteRequest != nil }, set: { if !$0 { model.cancelDelete() } }),
             titleVisibility: .visible,
             presenting: request
-        ) { _ in
-            Button("Delete", role: .destructive) { model.confirmDelete(dontAskAgain: suppress) }
-            // Cancel is the default button (Return). A dialog button has one key, so the key monitor of ContentView
-            // gives Escape to Cancel too.
-            Button("Cancel", role: .cancel) { model.cancelDelete() }
-                .keyboardShortcut(.defaultAction)
+        ) { request in
+            if request.deleteIsDefault {
+                Button("Delete") { model.confirmDelete(dontAskAgain: suppress) }
+                    .keyboardShortcut(.defaultAction)
+                Button("Cancel", role: .cancel) { model.cancelDelete() }
+            } else {
+                Button("Delete", role: .destructive) { model.confirmDelete(dontAskAgain: suppress) }
+                // A dialog button has one key: Cancel takes Return here, so the key monitor of ContentView gives
+                // Escape to Cancel.
+                Button("Cancel", role: .cancel) { model.cancelDelete() }
+                    .keyboardShortcut(.defaultAction)
+            }
         } message: { request in
             Text(request.message(uncategorized: model.uncategorizedName))
         }

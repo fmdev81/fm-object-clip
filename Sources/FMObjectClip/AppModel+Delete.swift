@@ -1,13 +1,20 @@
 import FMClipCore
 import Foundation
 
-/// The question before a delete. ContentView shows it as a confirmation dialog with "Delete" (destructive) and
-/// "Cancel" (the default button, so Return does not delete), and a "Don’t ask again" check box.
+/// The question before a delete. ContentView shows it as a confirmation dialog with "Delete" and "Cancel", and a
+/// "Don’t ask again" check box (see `DeleteConfirmation` in Effects.swift).
 enum DeleteRequest: Equatable {
     /// One or more entries. `title` is the name of the entry when there is only one.
     case entries(ids: [HistoryEntry.ID], title: String)
     /// A folder and the number of its entries. Its entries stay in the history, in no folder.
     case folder(name: String, count: Int, archived: Bool)
+
+    /// True when "Delete" is the default button (Return deletes): for entries, because Edit > Undo puts them back.
+    /// For a folder, "Cancel" is the default button.
+    var deleteIsDefault: Bool {
+        if case .entries = self { return true }
+        return false
+    }
 
     /// The title of the dialog: it names the item or gives the count.
     var title: String {
