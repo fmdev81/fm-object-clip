@@ -45,8 +45,24 @@ The workflow uses these repository secrets (the same names as in the skiff repos
 | `APPLE_ID` | The Apple ID for notarization |
 | `APPLE_PASSWORD` | An app-specific password of that Apple ID |
 | `APPLE_TEAM_ID` | `4HC359HY6W` |
+| `SPARKLE_ED_PRIVATE_KEY` | The private EdDSA key of the in-app updater: base64 of the 32-byte Ed25519 seed (the format of Sparkle's `generate_keys -x`) |
 
-Without `APPLE_CERTIFICATE`, the workflow shows a warning and makes a zip of the ad hoc app.
+Without `APPLE_CERTIFICATE`, the workflow shows a warning and makes a zip of the ad hoc app. Without `SPARKLE_ED_PRIVATE_KEY`, the workflow shows a warning and makes no `appcast.xml`.
+
+### In-app updates
+
+The app updates itself with [Sparkle 2](https://sparkle-project.org) (a SwiftPM dependency in `Package.swift`).
+
+- `scripts/make-app.sh` copies `Sparkle.framework` into `Contents/Frameworks`, adds the rpath `@executable_path/../Frameworks` to the binary, and writes these keys into `Info.plist`: `SUFeedURL`, `SUPublicEDKey`, `SUEnableAutomaticChecks` (yes), `SUScheduledCheckInterval` (1 day) and `SUVerifyUpdateBeforeExtraction`. `SPARKLE_FEED_URL` and `SPARKLE_PUBLIC_ED_KEY` change the feed and the key.
+- `scripts/sign-and-notarize.sh` signs Sparkle's code first, in the order of Sparkle's documentation: `Installer.xpc`, `Downloader.xpc` (it keeps its entitlements), `Autoupdate`, `Updater.app`, then the framework. Then it signs the CLI, the app binary and the bundle.
+- The release workflow signs the notarized zip with `SPARKLE_ED_PRIVATE_KEY` (Sparkle's `sign_update`, from the Sparkle package that SwiftPM downloaded) and writes `appcast.xml` with `scripts/make-appcast.sh`. On a tag, it attaches `appcast.xml` to the draft release, next to the zip.
+- The feed URL is `https://github.com/solutionscay/fm-object-clip/releases/latest/download/appcast.xml`. GitHub sends that URL to the `appcast.xml` of the latest published release (drafts and pre-releases do not count). So the app sees a new version only when you publish its release.
+- The app checks the feed at launch and once a day, and **fm-object-clip > Check for Updates…** checks at once. When it finds a version with a higher `CFBundleVersion`, Sparkle shows its window: **Install Update** downloads the zip and checks its EdDSA signature, and **Install and Relaunch** replaces the app and opens the new version. If the app was not just launched, the window stays closed and an **Update** button shows in the toolbar. **Settings > General > Updates** shows the version, the automatic-check setting and a found update.
+- The updater is off in `swift run` (there is no app bundle).
+
+The public key is in `scripts/make-app.sh`. If you change the key pair, set the new private key with `gh secret set SPARKLE_ED_PRIVATE_KEY` and put the new public key in `scripts/make-app.sh`. A copy of the app with the old public key does not accept an update signed with the new key, so keep the private key in a password manager.
+
+To try an update before a release, run the workflow from the **Actions** tab with a lower **version** (for example `1.1.0`). Install that build. Its updater then offers the latest published release, if that release has an `appcast.xml`. The **feed** input points a test build at another feed.
 
 To sign on your Mac, with the Developer ID identity in your keychain:
 
