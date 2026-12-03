@@ -98,20 +98,50 @@ final class DeleteFolderConfirmTests: XCTestCase {
         XCTAssertFalse(store.entry(id: one.id)!.isArchivedEntry)  // archived by its folder, as before
     }
 
-    func testUndoPutsBackTheEntriesThatTheLimitDeleted() throws {
+    func testFolderDeleteAtTheLimitKeepsTheEntriesOfTheFolder() throws {
         try store.updateSettings { $0.uncategorizedLimit = 10 }
         for i in 1...9 {
             try store.add(Data("<fmxmlsnippet><Step name=\"Fill \(i)\"/></fmxmlsnippet>".utf8), cls: .XMSS, name: "Fill \(i)")
         }
         let model = makeModel()
         XCTAssertEqual(model.uncategorizedCount, 10)
+        let jobs = store.entries.filter { $0.folder == "DR1" }
         model.requestDeleteFolder("DR1")
         grouped { model.confirmDelete() }
-        XCTAssertEqual(store.entries.count, 10)  // the limit deleted the 3 oldest entries in no folder
+        // The entries of the folder stay (and their files). The limit deleted the 3 oldest other entries in no folder.
+        XCTAssertEqual(store.entries.count, 10)
+        for job in jobs {
+            XCTAssertNotNil(store.entry(id: job.id))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: store.fileURL(for: job).path))
+        }
+        XCTAssertNil(store.entries.first { $0.name == "Loose" })
 
         undo.undo()
-        XCTAssertEqual(store.entries.count, 13)
         XCTAssertEqual(store.entries.filter { $0.folder == "DR1" }.count, 3)
+    }
+
+    func testFolderDeleteKeepsItsNewerEntriesAndTheOldestOthersGo() throws {
+        let s = try HistoryStore(folder: folder.appendingPathComponent("newer"))
+        try s.updateSettings { $0.uncategorizedLimit = 5 }
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        for i in 1...5 {
+            try s.add(Data("<fmxmlsnippet><Step name=\"Old \(i)\"/></fmxmlsnippet>".utf8), cls: .XMSS, name: "Old \(i)",
+                      now: start.addingTimeInterval(Double(i)))
+        }
+        var newer: [HistoryEntry] = []
+        for i in 1...3 {
+            newer.append(try s.add(Data("<fmxmlsnippet><Step name=\"New \(i)\"/></fmxmlsnippet>".utf8), cls: .XMSS,
+                                   name: "New \(i)", folder: "Recent", now: start.addingTimeInterval(Double(10 + i))))
+        }
+        XCTAssertEqual(s.uncategorizedCount, 5)
+
+        XCTAssertEqual(try s.deleteFolder("Recent"), 3)
+        XCTAssertEqual(s.uncategorizedCount, 5)
+        for entry in newer {
+            XCTAssertNotNil(s.entry(id: entry.id))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: s.fileURL(for: entry).path))
+        }
+        XCTAssertEqual(Set(s.entries.compactMap(\.name)), ["New 1", "New 2", "New 3", "Old 4", "Old 5"])
     }
 
     func testNoQuestionWhenTheUserTurnedItOff() {
